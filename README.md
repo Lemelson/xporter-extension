@@ -1,12 +1,27 @@
 <p align="center">
-  <img src="icons/icon128.png" alt="XPorter" width="80" />
+  <img src="icons/icon128.png" alt="XPorter" width="84" />
 </p>
 
 <h1 align="center">XPorter</h1>
 
 <p align="center">
-  Free export of X (Twitter) posts, followers, and following to CSV, JSON, XLSX, or AI-friendly TXT.<br/>
-  A Chrome extension — no servers or subscriptions; your exported data stays local.
+  <strong>Free, unlimited export of X (Twitter) posts, bookmarks, followers &amp; following to CSV, XLSX, JSON, or AI-friendly TXT.</strong><br/>
+  A Manifest V3 Chrome extension — zero API keys, zero servers, zero subscriptions. Everything runs locally in your browser.
+</p>
+
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/jghmghialodmkmbcpfnhkgllkmjafmja"><img src="https://img.shields.io/badge/Chrome_Web_Store-Install_Free-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Install on Chrome Web Store" /></a>
+  <a href="https://lemelson.github.io/xporter-extension/"><img src="https://img.shields.io/badge/Website-Landing_%26_Docs-0f172a?style=for-the-badge&logo=githubpages&logoColor=white" alt="Website" /></a>
+  <a href="https://github.com/Lemelson/xporter-extension/releases/latest"><img src="https://img.shields.io/badge/Download-Latest_ZIP-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Download Latest Release" /></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/github/v/release/Lemelson/xporter-extension?style=flat-square&color=38bdf8" alt="Latest Release" />
+  <img src="https://img.shields.io/badge/Manifest-V3-3b82f6?style=flat-square" alt="Manifest V3" />
+  <img src="https://img.shields.io/badge/Dependencies-0-22c55e?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Themes-11-a855f7?style=flat-square" alt="11 Themes" />
+  <img src="https://img.shields.io/badge/Languages-14-f59e0b?style=flat-square" alt="14 Languages" />
+  <img src="https://img.shields.io/badge/License-MIT_+_Commons_Clause-orange?style=flat-square" alt="License" />
 </p>
 
 <p align="center">
@@ -19,6 +34,22 @@
   <a href="#project-structure">Project Structure</a> ·
   <a href="#license">License</a>
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/hero-showcase.png" alt="XPorter Chrome Extension — Dark UI, 11 visual themes, and local CSV/XLSX/JSON/TXT export" width="100%" />
+</p>
+
+<details>
+<summary><strong>More screenshots (Light theme &amp; Settings)</strong></summary>
+<br/>
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/xporter-light.png" alt="XPorter Light Theme" width="260" /><br/><sub>Light theme</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/popup-settings.png" alt="XPorter Settings & Rate Limiting" width="260" /><br/><sub>Export speed, limits &amp; scheduled breaks</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/popup-themes.png" alt="XPorter 11 Visual Themes" width="260" /><br/><sub>11 built-in dark &amp; light themes</sub></td>
+  </tr>
+</table>
+</details>
 
 ---
 
