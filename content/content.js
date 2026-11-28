@@ -373,9 +373,18 @@ function handlePageMessage(event) {
     if (event.data?.type === '__XPORTER_GRAPHQL_RESPONSE__') {
         const { operationName, bodyText } = event.data;
         if (!CAPTURE_CONTRACT.isTrackedOperation(operationName)) return;
-        // Only XPorter's date-range search tab (/search) consumes these;
-        // do not ship multi-MB search bodies from any other X tab.
-        if (operationName === 'SearchTimeline' && window.location.pathname !== '/search') return;
+        // Only XPorter's date-range search tab (/search, product Latest)
+        // consumes these; do not ship multi-MB search bodies from any other
+        // X tab or search product.
+        if (operationName === 'SearchTimeline') {
+            if (window.location.pathname !== '/search') return;
+            try {
+                const variables = JSON.parse(new URL(event.data.url).searchParams.get('variables') || 'null');
+                if (variables?.product !== 'Latest') return;
+            } catch (e) {
+                return;
+            }
+        }
         // Cap relayed body size — oversized payloads are dropped, not truncated.
         if (typeof bodyText !== 'string' ||
             bodyText.length > CAPTURE_CONTRACT.MAX_BODY_CHARS) return;
@@ -755,7 +764,8 @@ function updateXporterCaptureOverlay(status) {
     const appearance = i.appearance || {};
     overlay.classList.toggle('xporter-capture-simple', appearance.simplifiedDesign !== true);
     overlay.classList.toggle('xporter-capture-light', appearance.theme === 'light');
-    const scale = [85, 100, 115, 130].includes(Number(appearance.uiScale)) ? Number(appearance.uiScale) / 100 : 1;
+    const requestedScale = Number(appearance.uiScale);
+    const scale = (Number.isFinite(requestedScale) && requestedScale >= 80 && requestedScale <= 130 && requestedScale % 5 === 0) ? requestedScale / 100 : 1;
     overlay.style.setProperty('--xp-scale', String(scale));
     if (i.lang) overlay.setAttribute('lang', i.lang);
     if (i.dir) overlay.setAttribute('dir', i.dir);

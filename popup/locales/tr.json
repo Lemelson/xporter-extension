@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Dışa aktarma tamamlandı. Yanıtlar dahil edilmedi.",
   "postsOnlyHistory": "Yanıtlar dahil edilmedi",
   "errEndpointFailed": "X'e bağlanılamadı. x.com'un açıldığını kontrol edip tekrar deneyin.",
+  "errNetworkRetry": "X bağlantısı kesildi",
   "errorTitle": "Hata",
   "autoExpireState": "Kayıtlı dışa aktarma verilerini otomatik sil",
   "autoExpireHelp": "**Yer açmak için yerel olarak kaydedilen dışa aktarma verilerini seçilen saat sayısından sonra siler.** Yalnızca tamamlanmış dışa aktarmalar silinir; hâlâ devam ettirilebilen duraklatılmış bir dışa aktarma, siz bitirene veya vazgeçene kadar saklanır. Kayıtlar geçmişte kalır ancak silinen verileri XPorter’dan artık indirilemez. Akışlarınızdaki gönderilerin kendi Temizle düğmesi vardır ve etkilenmez. Zaten indirilmiş dosyalar etkilenmez.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Bu biçim yalnızca gönderiler ve yer işaretleri için kullanılabilir.",
   "pdfPartial": "Bunlar şimdiye kadar toplanan satırlardır. Kaynak dışa aktarımı henüz tamamlanmadı.",
   "update203Title": "Yazdırılabilir arşivler ve dışa aktarma düzeltmeleri",
-  "update203Body": "• Yanıt vermeyi durdurabilen onay pencereleri, tema seçici ve bildirimler düzeltildi. “Bu hesap hakkında” ayrıntıları ve XLSX fotoğraf önizlemeleri yeniden açılabiliyor.\n• Gönderiler ve yer işaretleri için görsel açıklamaları içeren yazdırılabilir arşivler eklendi.\n• Dışa aktarmanın kurtarılması ve kaydedilen sonuçların korunması iyileştirildi.\n• Tarih aralığına göre dışa aktarma ve indirme hatalarının işlenmesi iyileştirildi."
+  "update203Body": "• Yanıt vermeyi durdurabilen onay pencereleri, tema seçici ve bildirimler düzeltildi. “Bu hesap hakkında” ayrıntıları ve XLSX fotoğraf önizlemeleri yeniden açılabiliyor.\n• Gönderiler ve yer işaretleri için görsel açıklamaları içeren yazdırılabilir arşivler eklendi.\n• Dışa aktarmanın kurtarılması ve kaydedilen sonuçların korunması iyileştirildi.\n• Tarih aralığına göre dışa aktarma ve indirme hatalarının işlenmesi iyileştirildi.",
+  "update205Title": "Güvenilir dosya adları ve dışa aktarma düzeltmeleri",
+  "update205Body": "• Başka bir tarayıcı uzantısı indirmeleri yönettiğinde dışa aktarılan dosyaların genel bir adla (ör. “download.csv”) kaydedilmesi düzeltildi. Kaydetme artık tarayıcının “Her dosyayı nereye kaydedeceğini sor” ayarına uyar.\n• Takipçi ve takip edilen listelerine mavi doğrulama rozeti, gönderi ve yer imlerine yazar profil fotoğrafı URL’leri eklendi.\n• Yinelenen sabitlenmiş gönderiler, takılan sayfalama, hız sınırı beklemeleri, çok parçalı indirme ilerlemesi ve Cobalt tema kontrastı düzeltildi."
 }

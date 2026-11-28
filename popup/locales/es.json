@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Exportación completada. No se incluyeron respuestas.",
   "postsOnlyHistory": "Respuestas no incluidas",
   "errEndpointFailed": "No se pudo conectar con X. Comprueba que x.com abre y vuelve a intentarlo.",
+  "errNetworkRetry": "Se interrumpió la conexión con X",
   "errorTitle": "Error",
   "autoExpireState": "Eliminar automáticamente datos exportados guardados",
   "autoExpireHelp": "**Elimina los datos de exportación guardados localmente tras el número de horas seleccionado para liberar espacio.** Solo se eliminan las exportaciones terminadas; una exportación pausada que aún puede reanudarse se conserva hasta que la termine o la descarte. Las entradas permanecen en el historial, pero sus datos eliminados ya no se pueden descargar desde XPorter. Las publicaciones de sus feeds tienen su propio botón de borrado y no se ven afectadas. Los archivos ya descargados no se ven afectados.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Este formato solo está disponible para publicaciones y marcadores.",
   "pdfPartial": "Estas son las filas recopiladas hasta ahora. La exportación de origen no ha terminado.",
   "update203Title": "Archivos para imprimir y mejoras de exportación",
-  "update203Body": "• Se corrigieron las ventanas de confirmación, el selector de temas y las notificaciones que podían dejar de responder. Ya se pueden activar de nuevo los detalles de «Acerca de esta cuenta» y las vistas previas de fotos en XLSX.\n• Se añadieron archivos para imprimir publicaciones y marcadores, con descripciones de imágenes.\n• Se mejoraron la recuperación de exportaciones y la conservación de resultados guardados.\n• Se mejoraron las exportaciones por fechas y la gestión de errores de descarga."
+  "update203Body": "• Se corrigieron las ventanas de confirmación, el selector de temas y las notificaciones que podían dejar de responder. Ya se pueden activar de nuevo los detalles de «Acerca de esta cuenta» y las vistas previas de fotos en XLSX.\n• Se añadieron archivos para imprimir publicaciones y marcadores, con descripciones de imágenes.\n• Se mejoraron la recuperación de exportaciones y la conservación de resultados guardados.\n• Se mejoraron las exportaciones por fechas y la gestión de errores de descarga.",
+  "update205Title": "Nombres de archivo fiables y mejoras de exportación",
+  "update205Body": "• Se corrigió el problema por el que los archivos exportados se guardaban con un nombre genérico (como “download.csv”) cuando otra extensión gestionaba las descargas. Ahora el guardado sigue el ajuste del navegador «Preguntar dónde guardar cada archivo».\n• Se añadieron las insignias azules verificadas a las listas de seguidores y seguidos, además de las URL de avatar del autor en publicaciones y marcadores.\n• Se corrigieron publicaciones fijadas duplicadas, paginación bloqueada, esperas por límite de peticiones, el progreso de descargas en varias partes y el contraste del tema Cobalt."
 }

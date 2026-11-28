@@ -134,6 +134,9 @@
         overlay._dismissTimer?.cancel();
         overlay.classList.remove('xrp-in');
         if (overlay._onKey) document.removeEventListener('keydown', overlay._onKey);
+        // Release the popup now, not after the fade: remove() refocuses an
+        // element inside #popup, which fails while it is still inert.
+        if (overlay._inertRoot) { overlay._inertRoot.inert = false; overlay._inertRoot = null; }
         const remove = () => {
             overlay.remove();
             if (activeOverlay === overlay) activeOverlay = null;
@@ -174,7 +177,7 @@
         overlay.setAttribute('aria-labelledby', 'xrp-title');
         overlay.setAttribute('aria-describedby', 'xrp-body');
         overlay.innerHTML =
-            '<div class="xrp-card" role="document">' +
+            '<div class="xrp-card" role="document" tabindex="-1">' +
             '<button type="button" class="xrp-close"></button>' +
             '<div class="xrp-stars" aria-hidden="true">' + STAR_SVG.repeat(5) + '</div>' +
             '<h3 class="xrp-title" id="xrp-title"></h3>' +
@@ -228,7 +231,12 @@
             if (e.key === 'Escape') { e.preventDefault(); later(); return; }
             if (e.key === 'Tab') {
                 const f = overlay.querySelectorAll('button:not(:disabled)');
-                if (!f.length) return;
+                if (!overlay.contains(document.activeElement)) {
+                    e.preventDefault();
+                    (f[0] || card).focus();
+                    return;
+                }
+                if (!f.length) { e.preventDefault(); return; }
                 const first = f[0], last = f[f.length - 1];
                 if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
                 else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
@@ -238,6 +246,13 @@
 
         document.body.appendChild(overlay);
         activeOverlay = overlay;
+        // aria-modal alone does not stop Tab or clicks reaching the popup
+        // behind the backdrop. Only restore an inert state this overlay set.
+        const popupRoot = document.getElementById('popup');
+        if (popupRoot && !popupRoot.inert) {
+            popupRoot.inert = true;
+            overlay._inertRoot = popupRoot;
+        }
         overlay._dismissTimer = XPorterAcknowledgementTimer.start(laterBtn, {
             seconds: CONFIG.DISMISS_DELAY_SECONDS,
             readyLabel: t('rateLater'),

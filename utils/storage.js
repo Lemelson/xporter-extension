@@ -15,6 +15,9 @@ const STORAGE_KEYS = {
 
 const MAX_HISTORY_ENTRIES = 20;
 const MAX_HISTORY_DATA_ENTRIES = 5;
+// Earliest completedAt among history entries that still hold a payload, so
+// idle expiry checks can skip deserializing the whole history value.
+let earliestPayloadCompletedAtMs; // undefined = unknown, must read; Infinity = no payloads
 
 // Use config constant if available, otherwise default
 const MAX_TWEETS_PER_BATCH = (typeof XPORTER_CONFIG !== 'undefined')
@@ -35,6 +38,15 @@ function createMutationQueue() {
 const queueHistoryMutation = createMutationQueue();
 const queueSettingsMutation = createMutationQueue();
 const queueUsageMutation = createMutationQueue();
+
+// Any history write from another path or context invalidates the expiry cache.
+if (typeof chrome !== 'undefined' && typeof chrome.storage?.onChanged?.addListener === 'function') {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName === 'local' && changes && Object.hasOwn(changes, STORAGE_KEYS.EXPORT_HISTORY)) {
+            earliestPayloadCompletedAtMs = undefined;
+        }
+    });
+}
 
 // ==================== Storage Quota ====================
 
@@ -187,8 +199,11 @@ async function loadAllTweets() {
 
 // ==================== About This Account Cache ====================
 
+// A failed read rejects with STORAGE_READ_FAILED (a missing key still returns
+// {}), so callers never mistake an unreadable cache for an empty one and write
+// a near-empty object back over the stored entries.
 async function loadAboutAccountCache() {
-    const result = await safeGet(STORAGE_KEYS.ABOUT_ACCOUNT_CACHE);
+    const result = await requiredGet(STORAGE_KEYS.ABOUT_ACCOUNT_CACHE);
     const stored = result[STORAGE_KEYS.ABOUT_ACCOUNT_CACHE];
     if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
 
@@ -286,6 +301,7 @@ async function clearExportState() {
  */
 function saveExportHistory(entry) {
     return queueHistoryMutation(async () => {
+        earliestPayloadCompletedAtMs = undefined;
         const history = await loadExportHistory();
         history.unshift({
             ...entry,
@@ -354,6 +370,17 @@ function historyEntryCompletedAtMs(entry) {
     return Number.isFinite(id) ? id : null;
 }
 
+function earliestHistoryPayloadCompletedAtMs(history) {
+    let earliest = Infinity;
+    for (const entry of history) {
+        if (!entry?.items) continue;
+        const completedAtMs = historyEntryCompletedAtMs(entry);
+        // Entries without a usable timestamp can never expire.
+        if (Number.isFinite(completedAtMs) && completedAtMs < earliest) earliest = completedAtMs;
+    }
+    return earliest;
+}
+
 /**
  * Drop downloadable payloads for history entries older than the auto-expire
  * window. The metadata stays visible in Export History.
@@ -367,6 +394,12 @@ function pruneExpiredExportHistory(settings, now = Date.now()) {
 
         const hours = Number(effectiveSettings.autoExpireHours) || 4;
         const maxAge = Math.max(1, hours) * 60 * 60 * 1000;
+        // Cache the timestamp, not the decision: a shorter window applies at once.
+        if (earliestPayloadCompletedAtMs !== undefined &&
+            (earliestPayloadCompletedAtMs === Infinity || now - earliestPayloadCompletedAtMs <= maxAge)) {
+            return { changed: false, expired: 0 };
+        }
+        earliestPayloadCompletedAtMs = undefined;
         const history = await loadExportHistory();
         let changed = false;
         let expired = 0;
@@ -387,9 +420,11 @@ function pruneExpiredExportHistory(settings, now = Date.now()) {
 
         if (changed) {
             if (!await safeSet({ [STORAGE_KEYS.EXPORT_HISTORY]: history })) {
+                // Leave the cache unknown so the next call reads and retries.
                 throw new Error('STORAGE_WRITE_FAILED');
             }
         }
+        earliestPayloadCompletedAtMs = earliestHistoryPayloadCompletedAtMs(history);
         return { changed, expired };
     });
 }
@@ -404,6 +439,7 @@ async function loadExportHistoryEntry(id) {
  */
 function deleteExportHistoryEntry(id) {
     return queueHistoryMutation(async () => {
+        earliestPayloadCompletedAtMs = undefined;
         const history = await loadExportHistory();
         // Older releases stored numeric Date.now() IDs; DOM dataset/message
         // transport turns them into strings. Compare canonically so those legacy
@@ -418,6 +454,7 @@ function deleteExportHistoryEntry(id) {
  */
 function clearExportHistory() {
     return queueHistoryMutation(async () => {
+        earliestPayloadCompletedAtMs = undefined;
         return safeSet({ [STORAGE_KEYS.EXPORT_HISTORY]: [] });
     });
 }
@@ -805,7 +842,7 @@ const KNOWN_ERROR_CODES = new Set([
     'REPLIES_UNAVAILABLE',
     'AUTH_ERROR', 'ENDPOINT_DISCOVERY_FAILED', 'MAX_RETRIES_EXCEEDED',
     'ABORTED', 'STORAGE_FULL', 'SEARCH_CAPTURE_TIMEOUT', 'DOWNLOAD_FAILED',
-    'NETWORK_TIMEOUT',
+    'NETWORK_TIMEOUT', 'COOKIE_READ_FAILED',
     'SEARCH_TAB_UNAVAILABLE',
     'SEARCH_PAGE_CHANGED',
     'SEARCH_BRIDGE_UNAVAILABLE',

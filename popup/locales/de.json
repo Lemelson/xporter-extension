@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Export abgeschlossen. Antworten sind nicht enthalten.",
   "postsOnlyHistory": "Antworten nicht enthalten",
   "errEndpointFailed": "Keine Verbindung zu X. Prüfen Sie, ob sich x.com öffnen lässt, und versuchen Sie es erneut.",
+  "errNetworkRetry": "Verbindung zu X unterbrochen",
   "errorTitle": "Fehler",
   "autoExpireState": "Gespeicherte Exportdaten automatisch löschen",
   "autoExpireHelp": "**Löscht lokal gespeicherte Exportdaten nach der gewählten Stundenzahl, um Speicher freizugeben.** Nur abgeschlossene Exporte werden gelöscht; ein pausierter Export, der noch fortgesetzt werden kann, bleibt erhalten, bis Sie ihn abschließen oder verwerfen. Einträge bleiben im Exportverlauf, ihre gelöschten Daten können aber nicht mehr aus XPorter heruntergeladen werden. Beiträge aus Ihren Feeds haben eine eigene Löschen-Schaltfläche und sind nicht betroffen. Bereits heruntergeladene Dateien sind nicht betroffen.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Dieses Format ist nur für Beiträge und Lesezeichen verfügbar.",
   "pdfPartial": "Dies sind die bisher gesammelten Einträge. Der ursprüngliche Export ist noch nicht abgeschlossen.",
   "update203Title": "Druckbare Archive und Exportkorrekturen",
-  "update203Body": "• Bestätigungsfenster, Designauswahl und Hinweise, die nicht mehr reagieren konnten, wurden behoben. „Über diesen Account“-Details und Fotovorschauen in XLSX lassen sich wieder aktivieren.\n• Druckbare Archive für Beiträge und Lesezeichen mit Bildbeschreibungen hinzugefügt.\n• Wiederherstellung von Exporten und Erhalt gespeicherter Ergebnisse verbessert.\n• Exporte nach Datumsbereich und Behandlung von Downloadfehlern verbessert."
+  "update203Body": "• Bestätigungsfenster, Designauswahl und Hinweise, die nicht mehr reagieren konnten, wurden behoben. „Über diesen Account“-Details und Fotovorschauen in XLSX lassen sich wieder aktivieren.\n• Druckbare Archive für Beiträge und Lesezeichen mit Bildbeschreibungen hinzugefügt.\n• Wiederherstellung von Exporten und Erhalt gespeicherter Ergebnisse verbessert.\n• Exporte nach Datumsbereich und Behandlung von Downloadfehlern verbessert.",
+  "update205Title": "Zuverlässige Dateinamen und Export-Korrekturen",
+  "update205Body": "• Behoben, dass exportierte Dateien unter einem allgemeinen Namen (z. B. „download.csv“) gespeichert wurden, wenn eine andere Browser-Erweiterung Downloads verwaltet. Das Speichern folgt nun der Browser-Einstellung „Vor dem Download von Dateien nach dem Speicherort fragen“.\n• Blaue Verifizierungshäkchen für Follower- und Folge-ich-Listen sowie Profilbild-URLs der Autoren für Beiträge und Lesezeichen hinzugefügt.\n• Doppelte angeheftete Beiträge, hängenbleibende Seitenumbrüche, Wartezeiten bei Ratenlimits, Fortschritt mehrteiliger Downloads und den Kontrast des Cobalt-Designs korrigiert."
 }

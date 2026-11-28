@@ -8,7 +8,8 @@ const TRANSIENT_ERROR_CODES = new Set([
     'NETWORK_TIMEOUT',
     'GRAPHQL_TRANSIENT',
     'API_SERVER_ERROR',
-    'INVALID_JSON_RESPONSE'
+    'INVALID_JSON_RESPONSE',
+    'COOKIE_READ_FAILED'
 ]);
 
 function isTransientRequestError(error) {
@@ -361,6 +362,7 @@ class RateLimitManager {
         let lastError = null;
         let retryReason = null;
         let rateLimitedSince = null;
+        let pastResetRateLimits = 0;
         let transientRetries = 0;
         let staleRetries = 0;
         for (let attempt = 0; ; attempt++) {
@@ -390,7 +392,10 @@ class RateLimitManager {
                         this._recordRequestAttempt();
                         break;
                     }
-                    const waitTime = this._rateLimitWaitTime(budgetLeft);
+                    const waitTime = this._rateLimitWaitTime(budgetLeft, pastResetRateLimits);
+                    // Consecutive 429s whose fresh reset was already past
+                    // double the short retry; a future reset starts over.
+                    pastResetRateLimits = this._rateLimitPastReset ? pastResetRateLimits + 1 : 0;
                     retryReason = 'RATE_LIMITED';
                     this._emitStatus('rate_limited', {
                         error: 'RATE_LIMITED',
@@ -426,7 +431,7 @@ class RateLimitManager {
                     const waitTime = (C.STALE_RETRY_BASE_WAIT || 10000) * staleRetries;
                     retryReason = 'STALE_QUERY_ID';
                     this._emitStatus('error', {
-                        error: 'API changed, refreshing...',
+                        error: 'STALE_QUERY_ID',
                         retryIn: waitTime,
                         attempt: attempt + 1
                     });
@@ -446,7 +451,7 @@ class RateLimitManager {
                     const waitTime = this.rateLimitPause;
                     retryReason = 'NETWORK_ERROR';
                     this._emitStatus('error', {
-                        error: 'Network error',
+                        error: 'NETWORK_RETRY',
                         retryIn: waitTime,
                         attempt: attempt + 1
                     });
@@ -468,20 +473,32 @@ class RateLimitManager {
 
     /**
      * How long to wait after a 429 before the single retry. X tells us the
-     * exact reset moment in x-rate-limit-reset (captured from the 429 itself);
-     * without it, assume one full window. Never longer than the budget left,
-     * never shorter than a few seconds. The UI shows this whole wait, so the
-     * countdown is the honest "X allows requests again in".
+     * exact reset moment in x-rate-limit-reset (captured from the 429 itself).
+     * A fresh reset that is already past (local clock ahead of X, or a retry
+     * that raced the window boundary) gets a short retry that doubles with
+     * each consecutive past-reset 429 (`pastResetCount`), capped at one
+     * window. Only a missing or stale reset assumes one full window. Never
+     * longer than the budget left, never shorter than a few seconds. The UI
+     * shows this whole wait, so the countdown is the honest "X allows
+     * requests again in". Sets `_rateLimitPastReset` for the caller.
      */
-    _rateLimitWaitTime(budgetLeft) {
+    _rateLimitWaitTime(budgetLeft, pastResetCount = 0) {
         let wait = this.rateLimitWindow;
+        this._rateLimitPastReset = false;
         let rl = null;
         try { rl = this.rateLimitProvider ? this.rateLimitProvider() : null; } catch (_) { rl = null; }
         const reset = Number(rl?.reset);
         const fresh = !Number.isFinite(Number(rl?.at)) || (Date.now() - Number(rl.at)) <= this.adaptiveHeaderTtl;
         if (Number.isFinite(reset) && reset > 0 && fresh) {
             const msLeft = reset * 1000 - Date.now();
-            if (msLeft > 0) wait = msLeft + this.adaptivePad;
+            if (msLeft > 0) {
+                wait = msLeft + this.adaptivePad;
+            } else {
+                this._rateLimitPastReset = true;
+                const step = Math.max(5000, Number(this.adaptivePad) || 0);
+                const doublings = Math.max(0, Number(pastResetCount) || 0);
+                wait = Math.min(this.rateLimitWindow, step * 2 ** doublings);
+            }
         }
         return Math.max(5000, Math.min(wait, budgetLeft));
     }

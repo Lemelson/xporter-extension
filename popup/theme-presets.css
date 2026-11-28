@@ -188,3 +188,14 @@ body[data-theme-preset="cobalt"] .safety-break-rows { border-inline-start-color:
 /* Aurora's enabled switches use the same mint accent as selected checkboxes. */
 body[data-theme-preset="glass-dark"] { --switch-on: var(--accent); --switch-knob: #152833; }
 body[data-theme-preset="cobalt"] .feed-db-live { background: #e8efff; color: #194693; }
+
+/* Cobalt: every white surface needs dark secondary text. The preset's global
+   secondary/muted colours are white for labels on the blue canvas. */
+body[data-theme-preset="cobalt"] :is(.risk-dialog-card, .export-status, .xlsx-photo-choice, .account-context-notice, .account-card, .post-selection-list) {
+  --text-secondary: #53617a;
+  --text-muted: #53617a;
+}
+body[data-theme-preset="cobalt"] .btn-primary { color: #101010 !important; }
+/* A white primary button would vanish on a white card. */
+body[data-theme-preset="cobalt"] :is(.risk-dialog-card, .export-status) .btn-primary { background: #101a31 !important; color: #ffffff !important; }
+body[data-theme-preset="cobalt"] .auth-warning a { color: #ffffff; }

@@ -102,6 +102,7 @@ function formatError(error, t) {
         'INVALID_DATE_RANGE': 'errInvalidDateRange',
         'NO_POST_TYPES_SELECTED': 'postSelectionRequired',
         'AUTH_ERROR': 'errAuthError',
+        'COOKIE_READ_FAILED': 'errAuthError',
         'RATE_LIMITED': 'errRateLimited',
         'STALE_QUERY_ID': 'errStaleQuery',
         'REPLIES_UNAVAILABLE': 'errRepliesUnavailable',
@@ -116,6 +117,7 @@ function formatError(error, t) {
         'PDF_POST_TOO_LARGE': 'errPdfPostTooLarge',
         'FORMAT_UNSUPPORTED': 'errFormatUnsupported',
         'STORAGE_READ_FAILED': 'errStorageReadFailed',
+        'STORAGE_WRITE_FAILED': 'errStorageFull',
         // Temporary X-side failures (5xx, transient GraphQL, unreadable JSON)
         'GRAPHQL_TRANSIENT': 'errXTemporary',
         'API_SERVER_ERROR': 'errXTemporary',
@@ -140,7 +142,9 @@ function formatError(error, t) {
         'NO_EXPORT_TO_RESUME': 'errNoResume',
         'No export to resume': 'errNoResume',
         // Timed-out fetch — same user guidance as a failed connection
-        'NETWORK_TIMEOUT': 'errEndpointFailed'
+        'NETWORK_TIMEOUT': 'errEndpointFailed',
+        // Automatic transient retry (rateLimit.js) — the export is still running
+        'NETWORK_RETRY': 'errNetworkRetry'
     };
 
     // English fallbacks for when no i18n `t` function is available
@@ -153,6 +157,7 @@ function formatError(error, t) {
         'INVALID_DATE_RANGE': 'Choose an end date on or after the start date.',
         'NO_POST_TYPES_SELECTED': 'Choose at least one type of post.',
         'AUTH_ERROR': 'Could not verify your X login. Refresh x.com and try again.',
+        'COOKIE_READ_FAILED': 'Could not verify your X login. Refresh x.com and try again.',
         'RATE_LIMITED': 'X rate limit — export paused. Progress is saved.',
         'STALE_QUERY_ID': 'Updating the request to X and trying again…',
         'REPLIES_UNAVAILABLE': 'The Replies tab is temporarily unavailable',
@@ -163,6 +168,7 @@ function formatError(error, t) {
         'HISTORY_NOT_FOUND': 'This export is no longer in history.',
         'HISTORY_DATA_GONE': 'The saved data for this export is no longer available. Start a new export to download it again.',
         'STORAGE_FULL': 'Storage is full — export stopped early. Download what was collected.',
+        'STORAGE_WRITE_FAILED': 'Storage is full — export stopped early. Download what was collected.',
         'DOWNLOAD_FAILED': 'Download failed — please try again',
         'PDF_POST_TOO_LARGE': 'This post is too large for the printable export. Choose TXT or JSON to preserve its full content.',
         'FORMAT_UNSUPPORTED': 'This format is available only for posts and bookmarks.',
@@ -185,6 +191,7 @@ function formatError(error, t) {
         'SEARCH_END_UNCONFIRMED': 'XPorter could not confirm that all search results were collected.',
         'DATE_EXPORT_RESTART_REQUIRED': 'This saved date-range export cannot be resumed with the current version. Download any saved data, then start a new export.',
         'NETWORK_TIMEOUT': 'Could not connect to X. Check that x.com opens, then try again.',
+        'NETWORK_RETRY': 'Connection to X interrupted',
         'TIMEOUT': 'XPorter did not respond. Reopen the extension and try again.',
         'MESSAGING_ERROR': 'Could not connect to XPorter. Reopen the extension and try again.',
         'SETTINGS_UNAVAILABLE': 'XPorter could not load your settings, so changes won’t be saved. Reopen XPorter and try again.',

@@ -577,6 +577,21 @@ body.light .input-small {
   flex-shrink: 0;
 }
 
+/* Download progress: file counter on top, the stage within that file below. */
+.btn.btn-status-action .download-label-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn.btn-status-action .download-sublabel {
+  font-size: calc(11px * var(--text-scale, 1));
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
 /* Glass buttons */
 .btn-primary {
   background: linear-gradient(135deg, #1D9BF0 0%, #148CDC 50%, #28AAFF 100%);

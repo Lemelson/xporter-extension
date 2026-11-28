@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Esportazione completata. Le risposte non sono state incluse.",
   "postsOnlyHistory": "Risposte non incluse",
   "errEndpointFailed": "Impossibile connettersi a X. Verifica che x.com si apra, poi riprova.",
+  "errNetworkRetry": "Connessione a X interrotta",
   "errorTitle": "Errore",
   "autoExpireState": "Elimina automaticamente i dati di esportazione salvati",
   "autoExpireHelp": "**Elimina i dati di esportazione salvati localmente dopo il numero di ore scelto per liberare spazio.** Vengono eliminate solo le esportazioni completate; un’esportazione in pausa ancora riprendibile viene conservata finché non la completate o la scartate. Le voci restano nella cronologia, ma i loro dati eliminati non possono più essere scaricati da XPorter. I post dai vostri feed hanno un proprio pulsante di cancellazione e non sono interessati. I file già scaricati non sono interessati.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Questo formato è disponibile solo per post e segnalibri.",
   "pdfPartial": "Queste sono le righe raccolte finora. L’esportazione originale non è ancora terminata.",
   "update203Title": "Archivi stampabili e correzioni dell’esportazione",
-  "update203Body": "• Corrette le finestre di conferma, il selettore dei temi e le notifiche che potevano smettere di rispondere. È di nuovo possibile attivare i dettagli «Informazioni su questo account» e le anteprime delle foto in XLSX.\n• Aggiunti archivi stampabili per post e segnalibri, con descrizioni delle immagini.\n• Migliorati il recupero delle esportazioni e la conservazione dei risultati salvati.\n• Migliorate le esportazioni per intervallo di date e la gestione degli errori di download."
+  "update203Body": "• Corrette le finestre di conferma, il selettore dei temi e le notifiche che potevano smettere di rispondere. È di nuovo possibile attivare i dettagli «Informazioni su questo account» e le anteprime delle foto in XLSX.\n• Aggiunti archivi stampabili per post e segnalibri, con descrizioni delle immagini.\n• Migliorati il recupero delle esportazioni e la conservazione dei risultati salvati.\n• Migliorate le esportazioni per intervallo di date e la gestione degli errori di download.",
+  "update205Title": "Nomi file affidabili e correzioni di esportazione",
+  "update205Body": "• Risolto il problema per cui i file esportati venivano salvati con un nome generico (come “download.csv”) quando un’altra estensione del browser gestisce i download. Il salvataggio ora segue l’impostazione del browser «Chiedi dove salvare ciascun file».\n• Aggiunte le spunte blu verificate agli elenchi di follower e seguiti, più gli URL dell’avatar dell’autore per post e segnalibri.\n• Risolti post fissati duplicati, paginazione bloccata, attese dei limiti di richiesta, avanzamento dei download multiparte e contrasto del tema Cobalt."
 }

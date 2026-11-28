@@ -28,6 +28,11 @@ const XPORTER_CONFIG = {
         overlayRetryDelayMs: 500
     },
 
+    // Generic post/bookmark/user-list loops end as source_exhausted after this
+    // many consecutive pages without a new unique row ID, even if X keeps
+    // returning a fresh cursor.
+    TIMELINE_MAX_NO_PROGRESS_PAGES: 3,
+
     // Rate limiting. REQUEST_DELAY is used when adaptive pacing is explicitly
     // disabled; header-less adaptive requests use the mode-specific ranges below.
     REQUEST_DELAY: 3000,           // ms between API requests

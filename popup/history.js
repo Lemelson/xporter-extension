@@ -11,8 +11,9 @@
         const chevron = document.getElementById('historyChevron');
         const list = document.getElementById('historyList');
         const empty = document.getElementById('historyEmpty');
-        if (!toggle || !chevron || !list || !empty) return { refreshLanguage() {} };
+        if (!toggle || !chevron || !list || !empty) return { refreshLanguage() {}, reload() {} };
         let lastHistory = null;
+        let loadRequest = 0;
 
         toggle.addEventListener('click', async () => {
             const isOpen = !list.classList.contains('hidden');
@@ -23,7 +24,10 @@
         });
 
         async function loadAndRender() {
+            // Overlapping loads (open, export finish): only the newest renders.
+            const request = ++loadRequest;
             const result = await sendMessage({ type: 'GET_EXPORT_HISTORY' });
+            if (request !== loadRequest) return;
             if (result?.error) {
                 showToast(formatError(result.error, t), 'error');
                 return;
@@ -208,6 +212,10 @@
             // Re-render labels, badges and dates of an open list in the new language.
             refreshLanguage() {
                 if (lastHistory && !list.classList.contains('hidden')) render(lastHistory);
+            },
+            // Re-fetch an open list after an export saved a new entry.
+            reload() {
+                if (!list.classList.contains('hidden')) return loadAndRender();
             }
         };
     }

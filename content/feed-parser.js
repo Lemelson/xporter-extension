@@ -2,6 +2,9 @@
 // Extracts compact post records from GraphQL responses already loaded by X.
 (function () {
   const MAX_POSTS_PER_RESPONSE = 250;
+  // X caps long posts by weighted characters, not UTF-16 units, so a valid
+  // post can exceed the relay's per-post text limit; cap it here.
+  const MAX_TEXT_CHARS = globalThis.XPorterCaptureContract?.MAX_POST_TEXT_CHARS || 25000;
 
   // The operation allowlist is shared with the isolated relay (capture contract).
   function supportsOperation(operationName) {
@@ -45,8 +48,13 @@
     const authorProfileImageUrl = (
       user?.avatar?.image_url || userLegacy.profile_image_url_https || ''
     ).replace('_normal', '_400x400');
-    const text = result.note_tweet?.note_tweet_results?.result?.text ||
+    let text = result.note_tweet?.note_tweet_results?.result?.text ||
       decodeTextEntities(legacy.full_text);
+    if (text.length > MAX_TEXT_CHARS) {
+      text = text.slice(0, MAX_TEXT_CHARS);
+      // Never leave a lone high surrogate where the cut split a pair.
+      if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+    }
     const media = legacy.extended_entities?.media || legacy.entities?.media || [];
 
     return {
@@ -59,8 +67,8 @@
       author_name: userCore.name || userLegacy.name || '',
       author_username: username,
       author_profile_image_url: authorProfileImageUrl,
-      author_followers_count: toCount(userLegacy.followers_count),
-      author_verified: Boolean(user?.is_blue_verified || userLegacy.verified),
+      author_followers_count: toCount(user?.relationship_counts?.followers ?? userLegacy.followers_count),
+      author_verified: Boolean(user?.is_blue_verified || user?.verification?.verified || userLegacy.verified),
       view_count: toCount(result.views?.count),
       bookmark_count: toCount(legacy.bookmark_count),
       favorite_count: toCount(legacy.favorite_count),

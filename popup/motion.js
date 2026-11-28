@@ -593,7 +593,9 @@
         void button.offsetWidth;
         button.classList.add('xp-ping');
         button.addEventListener('animationend', () => button.classList.remove('xp-ping'), { once: true });
+        let busyWatcher = null;
         const restore = () => {
+            busyWatcher?.disconnect();
             if (!check.isConnected) return;
             check.remove();
             icon.style.removeProperty('display');
@@ -607,11 +609,10 @@
             else restore();
         }, 1400);
         // A new download never shows a stale check.
-        new MutationObserver((_, watcher) => {
-            if (!button.classList.contains('is-busy')) return;
-            watcher.disconnect();
-            restore();
-        }).observe(button, { attributes: true, attributeFilter: ['class'] });
+        busyWatcher = new MutationObserver(() => {
+            if (button.classList.contains('is-busy')) restore();
+        });
+        busyWatcher.observe(button, { attributes: true, attributeFilter: ['class'] });
     }
 
     // A soft wave from the point of contact on primary and status actions.

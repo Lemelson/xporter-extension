@@ -23,6 +23,16 @@
         const resumeRow = document.getElementById('resumeRow');
         const newExportBtn = document.getElementById('newExportBtn');
         const statusMessage = document.getElementById('statusMessage');
+        // The card's only live region. Countdown ticks and per-batch counts
+        // change visible text silently; this node changes only per phase.
+        const statusAnnouncer = document.getElementById('statusAnnouncer');
+        let lastAnnouncement = '';
+        function announce(text) {
+            const message = String(text || '').trim();
+            if (!statusAnnouncer || !message || message === lastAnnouncement) return;
+            lastAnnouncement = message;
+            statusAnnouncer.textContent = message;
+        }
         // Live cooldown countdown (shared ticker; driven by the SW's `until`).
         // Declared before the first updateUI call — updateUI stops it on every
         // non-cooldown render.
@@ -68,10 +78,12 @@
             statusPhaseHelp.classList.remove('hidden');
         }
 
-        function render(state, { username = '' } = {}) {
+        function render(state, { username = '', stopping = false } = {}) {
             const { language: currentLang, translations: currentTranslations } = getLocale();
             const { status, exportMode: mode, tweetCount: itemCount } = state;
             const isRunning = state.running;
+            // A pending Stop freezes the live countdown so "Stopping…" stays put.
+            const freezeCountdown = stopping && isRunning;
             // Show/hide elements. A final error must still offer Download (data
             // was collected) and Resume (SW says it can continue) — otherwise
             // "New Export" is the only way out and destroys the collected data.
@@ -79,7 +91,7 @@
             const showTerminalActions = (status === 'complete' || status === 'stopped' || finalError) && itemCount > 0;
             const showTxtCopy = showTerminalActions &&
                 (mode === 'posts' || mode === 'bookmarks') &&
-                state.outputFormat === 'txt';
+                state.outputFormat === 'txt' && !state.txtCopyBlocked;
             startBtn.classList.toggle(
                 'hidden',
                 isRunning || status === 'complete' || status === 'stopped' || finalError
@@ -192,7 +204,8 @@
                     }
                     // Live countdown to the SW's absolute deadline (duration is
                     // the fallback for events that predate `until`).
-                    cooldownTicker.start(state.until, state.duration || 180000);
+                    if (freezeCountdown) cooldownTicker.stop();
+                    else cooldownTicker.start(state.until, state.duration || 180000);
                     startWaitProgress(progressFill, state.until, state.duration || 180000);
                     break;
 
@@ -200,7 +213,8 @@
                     setStatusPhase('rate-limit');
                     setDotColor('yellow', true);
                     cooldownLabelKey = 'retryIn';
-                    cooldownTicker.start(state.until, state.duration || state.retryIn || 60000);
+                    if (freezeCountdown) cooldownTicker.stop();
+                    else cooldownTicker.start(state.until, state.duration || state.retryIn || 60000);
                     progressFill.classList.add('rate-limit');
                     startWaitProgress(
                         progressFill,
@@ -211,7 +225,10 @@
 
                 case 'error':
                     if (state.retryIn) {
-                        setDotColor('red');
+                        // Still running — an automatic retry follows. Reset the
+                        // title so a previous rate-limit title cannot linger.
+                        statusText.textContent = formatTemplate(t('exportingSubject'), { subject });
+                        setDotColor('yellow', true);
                         const retryMessage = t('retryInSeconds').replace('{seconds}',
                             formatNumber(Math.round(state.retryIn / 1000), currentLang));
                         statusMessage.textContent = `${formatError(state.error, t)} — ${retryMessage}`;
@@ -290,17 +307,39 @@
             if (!isRunning && state.resumeBlockedReason) {
                 statusMessage.textContent = formatError(state.resumeBlockedReason, t);
             }
+            // A Stop request is still settling: never show an active status line.
+            if (freezeCountdown) statusMessage.textContent = t('ovStopping');
 
             // Update count display
             exportStatus.classList.toggle('is-running', isRunning);
-            XPorterRollingCounter.render(tweetCountEl,
-                formatCollectedCount(itemCount, mode, currentLang, currentTranslations),
-                { animate: isRunning });
+            const collectedText = formatCollectedCount(itemCount, mode, currentLang, currentTranslations);
+            XPorterRollingCounter.render(tweetCountEl, collectedText, { animate: isRunning });
+
+            // Announce phases, not progress. While running, statusMessage
+            // ticks (countdown, batch, attempt, retry seconds) and the count
+            // grows, so only the title/subtitle is spoken; a terminal state
+            // adds its message and the final total once.
+            if (status !== 'idle') {
+                const parts = [statusText.textContent];
+                if (!statusSubtitle.classList.contains('hidden')) parts.push(statusSubtitle.textContent);
+                if (!isRunning) parts.push(statusMessage.textContent, collectedText);
+                else if (freezeCountdown) parts.push(statusMessage.textContent);
+                announce(parts.map(part => part.trim()).filter(Boolean)
+                    .map((part, i, all) => i < all.length - 1 && !/[.!?…:。！？]$/.test(part) ? part + '.' : part)
+                    .join(' '));
+            }
 
             return { resumeAddsItems };
         }
 
-        return Object.freeze({ render });
+        // Immediate Stop feedback before the worker replies: the ticker would
+        // otherwise rewrite the status line within a second.
+        function showStopping() {
+            cooldownTicker.stop();
+            statusMessage.textContent = t('ovStopping');
+        }
+
+        return Object.freeze({ render, showStopping });
     }
     root.XPorterExportStatus = Object.freeze({ mount });
 })(globalThis);

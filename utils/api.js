@@ -772,17 +772,28 @@ async function getAuthTokens() {
   // Only the csrf token value is ever needed — the browser attaches the
   // session cookie itself via credentials:'include'. auth_token is checked
   // for EXISTENCE only; its value is deliberately never read into JS.
+  // A failed cookie read leaves authentication unknown: it rejects with the
+  // transient COOKIE_READ_FAILED, never NOT_LOGGED_IN (a missing cookie).
   return new Promise((resolve, reject) => {
-    chrome.cookies.get({ url: 'https://x.com', name: 'ct0' }, (ct0Cookie) => {
-      if (!ct0Cookie) {
-        reject(new Error('NOT_LOGGED_IN'));
-        return;
+    const readCookie = (name, onCookie) => {
+      try {
+        chrome.cookies.get({ url: 'https://x.com', name }, (cookie) => {
+          if (chrome.runtime?.lastError) {
+            reject(codedError('COOKIE_READ_FAILED'));
+            return;
+          }
+          if (!cookie) {
+            reject(new Error('NOT_LOGGED_IN'));
+            return;
+          }
+          onCookie(cookie);
+        });
+      } catch (_) {
+        reject(codedError('COOKIE_READ_FAILED'));
       }
-      chrome.cookies.get({ url: 'https://x.com', name: 'auth_token' }, (authCookie) => {
-        if (!authCookie) {
-          reject(new Error('NOT_LOGGED_IN'));
-          return;
-        }
+    };
+    readCookie('ct0', (ct0Cookie) => {
+      readCookie('auth_token', () => {
         resolve({
           csrfToken: ct0Cookie.value
         });
@@ -910,7 +921,10 @@ function rejectEmptyGraphqlResults(jsonData, items) {
 // rather than advancing past rows X failed to return.
 function markPartialPage(jsonData, page) {
   if (hasGraphqlErrors(jsonData)) {
-    page.partialError = classifyGraphqlErrors(jsonData.errors).code;
+    // A nested per-row access denial must not report the whole account as
+    // unavailable when the page still returned usable rows.
+    const classified = classifyGraphqlErrors(jsonData.errors);
+    page.partialError = classified.accessDenied === true ? 'GRAPHQL_TRANSIENT' : classified.code;
   }
   return page;
 }
@@ -923,6 +937,9 @@ const GRAPHQL_STALE_MESSAGE =
  * Map GraphQL-level errors (HTTP 200) to the codes the rest of the extension
  * already understands. Only query-shape problems are STALE_QUERY_ID; unknown
  * server-side failures become GRAPHQL_TRANSIENT and leave caches untouched.
+ * Access-control denials (code 37 / Permissions / AuthorizationError) are
+ * USER_UNAVAILABLE with `accessDenied`: the session is valid, so they neither
+ * retry nor reset the bearer.
  */
 function classifyGraphqlErrors(errors) {
   const list = (Array.isArray(errors) ? errors : [errors])
@@ -950,6 +967,13 @@ function classifyGraphqlErrors(errors) {
       /could not authenticate/i.test(text)) {
     noteAuthFailure();
     return codedError('AUTH_ERROR');
+  }
+  if (codes.has(37) || kinds.includes('Permissions') || kinds.includes('AuthorizationError') ||
+      /Denied by access control/i.test(text)) {
+    const error = codedError('USER_UNAVAILABLE');
+    error.detail = text.substring(0, 200);
+    error.accessDenied = true;
+    return error;
   }
   if (GRAPHQL_STALE_MESSAGE.test(text) ||
       kinds.includes('Validation') || kinds.includes('GRAPHQL_VALIDATION_FAILED')) {
@@ -1173,7 +1197,10 @@ async function getUserByScreenName(screenName) {
   // not crash with a raw TypeError (parseUserObject guards the same way).
   const legacy = userResult.legacy || {};
   const core = userResult.core || {};
-  const expandedProfileUrl = legacy.entities?.url?.urls?.find(item => item?.expanded_url)?.expanded_url || '';
+  const profileBio = userResult.profile_bio || {};
+  const expandedProfileUrl = profileBio.entities?.url?.urls?.find(item => item?.expanded_url)?.expanded_url
+    || legacy.entities?.url?.urls?.find(item => item?.expanded_url)?.expanded_url
+    || '';
   const professionalCategories = Array.isArray(userResult.professional?.category)
     ? userResult.professional.category.map(item => item?.name).filter(Boolean)
     : [];
@@ -1182,19 +1209,22 @@ async function getUserByScreenName(screenName) {
     id: userResult.rest_id,
     name: core.name || legacy.name || '',
     screenName: core.screen_name || legacy.screen_name || '',
-    bio: legacy.description || '',
-    location: core.location || legacy.location || '',
-    url: expandedProfileUrl || legacy.url || '',
+    bio: profileBio.description ?? legacy.description ?? '',
+    location: userResult.location?.location || legacy.location || '',
+    url: expandedProfileUrl || userResult.website?.url || legacy.url || '',
     createdAt: core.created_at || legacy.created_at || '',
     profileImageUrl: (userResult.avatar?.image_url || legacy.profile_image_url_https || '').replace('_normal', '_200x200'),
-    isProtected: legacy.protected || false,
-    isVerified: userResult.is_blue_verified || legacy.verified || false,
-    tweetCount: legacy.statuses_count ?? null,
-    followersCount: legacy.followers_count ?? null,
-    followingCount: legacy.friends_count ?? null,
-    listedCount: legacy.listed_count ?? null,
-    likesCount: legacy.favourites_count ?? null,
-    mediaCount: legacy.media_count ?? null,
+    // Modern X schema: `location.location` / `privacy.protected`; legacy is the fallback.
+    isProtected: Boolean(userResult.privacy?.protected ?? legacy.protected),
+    // The signed-in viewer follows this account (an approved follower of a protected one).
+    viewerFollows: Boolean(userResult.relationship_perspectives?.following ?? legacy.following),
+    isVerified: Boolean(userResult.is_blue_verified || userResult.verification?.verified || legacy.verified),
+    tweetCount: userResult.tweet_counts?.tweets ?? legacy.statuses_count ?? null,
+    followersCount: userResult.relationship_counts?.followers ?? legacy.followers_count ?? null,
+    followingCount: userResult.relationship_counts?.following ?? legacy.friends_count ?? null,
+    listedCount: userResult.relationship_counts?.listed ?? legacy.listed_count ?? null,
+    likesCount: userResult.action_counts?.favorites_count ?? legacy.favourites_count ?? null,
+    mediaCount: userResult.tweet_counts?.media_tweets ?? legacy.media_count ?? null,
     subscriptionsCount: userResult.creator_subscriptions_count ?? legacy.creator_subscriptions_count ?? null,
     professionalCategory: professionalCategories.join(', ')
   };

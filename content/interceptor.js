@@ -73,11 +73,18 @@
     } catch (e) { /* passive collection must never affect X */ }
   }
 
-  // Date-range export captures SearchTimeline only in XPorter's own search
-  // tab (always /search). Search responses can be megabytes; never clone and
-  // relay them from ordinary X tabs (typeahead, other pages).
-  function capturesSearchExport(operationName) {
-    return operationName === 'SearchTimeline' && window.location?.pathname === '/search';
+  // Date-range export consumes only Latest SearchTimeline requests on /search,
+  // matching the worker's own filter; its tab-id check rejects the rest.
+  // Search responses can be megabytes; never clone and relay them from
+  // ordinary X tabs or Top/People/Media search pages.
+  function capturesSearchExport(operationName, requestUrl) {
+    if (operationName !== 'SearchTimeline' || window.location?.pathname !== '/search') return false;
+    try {
+      const variables = JSON.parse(new URL(requestUrl).searchParams.get('variables') || 'null');
+      return variables?.product === 'Latest';
+    } catch (e) {
+      return false;
+    }
   }
 
   function operationFromUrl(requestUrl) {
@@ -118,14 +125,14 @@
     try {
       response = await _origFetch.apply(this, args);
     } catch (error) {
-      if (capturesSearchExport(operationName)) {
+      if (capturesSearchExport(operationName, requestUrl)) {
         postGraphqlResponse(operationName, requestUrl, 200, '', 'SEARCH_NETWORK_ERROR');
       }
       throw error;
     }
 
     try {
-      const capturesExport = capturesSearchExport(operationName);
+      const capturesExport = capturesSearchExport(operationName, requestUrl);
       const capturesFeed = window.XPorterFeedParser?.supportsOperation(operationName);
       const successful = response && response.status >= 200 && response.status < 300;
       if (successful && nativeTemplate) postNativeTemplate(nativeTemplate);
@@ -166,7 +173,7 @@
       const requestUrl = absoluteRequestUrl(String(url));
       const operation = operationFromUrl(requestUrl);
       if (operation) {
-        const capturesExport = capturesSearchExport(operation.operationName);
+        const capturesExport = capturesSearchExport(operation.operationName, requestUrl);
         const capturesFeed = window.XPorterFeedParser?.supportsOperation(operation.operationName);
         const nativeTemplate =
           globalThis.XPorterNativeTemplate?.parseRequestUrl(requestUrl, method) || null;

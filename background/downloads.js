@@ -8,6 +8,39 @@
     let activeTransactionPromise = null;
     let activeTextRead = null;
     let downloadStarting = false;
+    let activeHistoryDownload = false;
+    let offscreenCreatePromise = null;
+    let offscreenClosePromise = null;
+    let offscreenPacingChain = Promise.resolve();
+    let lastAnchorClickAt = 0;
+    let activeOffscreenDeliveries = 0;
+    let blobCleanupListenerAttached = false;
+    const pendingBlobDownloads = new Map();
+    const OFFSCREEN_CACHE_NAME = 'xporter-downloads';
+    const OFFSCREEN_PATH = 'background/save-file.html';
+    const OFFSCREEN_CREATED_TIMEOUT_MS = 5000;
+    const OFFSCREEN_ATTEMPT_TIMEOUT_MS = 30000;
+    const OFFSCREEN_MIN_INTERVAL_MS = 150;
+    const OFFSCREEN_RETRY_DELAY_MS = 250;
+    const OFFSCREEN_CLEANUP_TIMEOUT_MS = 10 * 60 * 1000;
+
+    // Drop any cached blobs left over if Chrome killed a previous worker mid-save,
+    // and close an idle leftover offscreen document if it holds no active blobs.
+    if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+        caches.delete(OFFSCREEN_CACHE_NAME).catch(() => {});
+    }
+    if (typeof chrome !== 'undefined' &&
+        typeof chrome.offscreen?.closeDocument === 'function' &&
+        typeof chrome.runtime?.sendMessage === 'function') {
+        Promise.resolve().then(async () => {
+            if (activeOffscreenDeliveries > 0 || pendingBlobDownloads.size > 0) return;
+            if (!await hasOffscreenDocument()) return;
+            const ping = await sendOffscreenMessage({ target: 'xporter-save-file', type: 'PING' }).catch(() => null);
+            if (!ping || (ping.activeCount === 0 && !ping.inFlightSaves)) {
+                maybeCloseOffscreenDocument();
+            }
+        }).catch(() => {});
+    }
     const MAX_EMBEDDED_PHOTO_BYTES = Math.max(
         1,
         Number(XPORTER_CONFIG?.EMBEDDED_PHOTO_PREVIEW_MAX_BYTES) || (3 * 1024 * 1024)
@@ -788,32 +821,38 @@
     }
 
     async function downloadHistory(id, format) {
-        const entry = await XPorterStorage.loadExportHistoryEntry(id);
-        if (!entry) return { error: 'HISTORY_NOT_FOUND' };
-        if (!Array.isArray(entry.items) || entry.items.length === 0) {
-            return { error: 'HISTORY_DATA_GONE' };
-        }
+        if (activeHistoryDownload) return { error: 'DOWNLOAD_IN_PROGRESS' };
+        activeHistoryDownload = true;
+        try {
+            const entry = await XPorterStorage.loadExportHistoryEntry(id);
+            if (!entry) return { error: 'HISTORY_NOT_FOUND' };
+            if (!Array.isArray(entry.items) || entry.items.length === 0) {
+                return { error: 'HISTORY_DATA_GONE' };
+            }
 
-        const result = await downloadSingle(entry.items, {
-            username: entry.username || 'unknown',
-            mode: entry.exportMode || 'posts',
-            format: format || entry.outputFormat || 'csv',
-            profile: entry.userInfo || {
-                name: entry.displayName || '',
-                screenName: entry.username || ''
-            },
-            postSelection: entry.postSelection || null,
-            includeAboutAccountDetails:
-                entry.includeAboutAccountDetails === true,
-            dateFrom: entry.dateFromCalendar || entry.dateFrom,
-            dateTo: entry.dateToCalendar || entry.dateTo,
-            exportedAt: entry.completedAt || new Date(),
-            source: 'history',
-            diagnosticSource: 'history',
-            exportStatus: entry.partialReason ? 'partial' : entry.status || (entry.completedAt ? 'complete' : 'unknown')
-        });
-        if (result.success) await recordSuccessfulDownload();
-        return result;
+            const result = await downloadSingle(entry.items, {
+                username: entry.username || 'unknown',
+                mode: entry.exportMode || 'posts',
+                format: format || entry.outputFormat || 'csv',
+                profile: entry.userInfo || {
+                    name: entry.displayName || '',
+                    screenName: entry.username || ''
+                },
+                postSelection: entry.postSelection || null,
+                includeAboutAccountDetails:
+                    entry.includeAboutAccountDetails === true,
+                dateFrom: entry.dateFromCalendar || entry.dateFrom,
+                dateTo: entry.dateToCalendar || entry.dateTo,
+                exportedAt: entry.completedAt || new Date(),
+                source: 'history',
+                diagnosticSource: 'history',
+                exportStatus: entry.partialReason ? 'partial' : entry.status || (entry.completedAt ? 'complete' : 'unknown')
+            });
+            if (result.success) await recordSuccessfulDownload();
+            return result;
+        } finally {
+            activeHistoryDownload = false;
+        }
     }
 
     async function downloadSingle(items, options) {
@@ -821,9 +860,9 @@
         const photosEnabled = embedsPhotos(options.format, options.mode, settings);
         const photoPermission = photosEnabled ? await hasPhotoHostAccess() : false;
         const parts = [];
+        const rowLimit = getPartLimit(options.format, options.mode, settings);
         if (options.format === 'pdf') {
             if (!['posts', 'bookmarks'].includes(options.mode || 'posts')) return { error: 'FORMAT_UNSUPPORTED' };
-            const rowLimit = getPartLimit('pdf', options.mode, settings);
             let part = [], chars = 0;
             for (const item of items) {
                 const size = XPorterPDF.sourceSize(item);
@@ -833,7 +872,21 @@
                 part.push(item); chars += size;
             }
             if (part.length) parts.push(part);
-        } else parts.push(items);
+        } else {
+            // Same ceilings as the current export: a photo workbook holds 250
+            // rows, so a 5,000-row history entry is not cut to its first photos.
+            for (let start = 0; start < items.length; start += rowLimit) {
+                parts.push(items.slice(start, start + rowLimit));
+            }
+        }
+        const isUsers = !['posts', 'bookmarks'].includes(options.mode || 'posts');
+        const populatedHeaders = parts.length > 1 && ['csv', 'xlsx'].includes(options.format)
+            ? [...XPorterCSV.collectPopulatedHeaders(items, isUsers, {
+                includeAboutAccountDetails: options.includeAboutAccountDetails === true
+            }, new Set())]
+            : null;
+        const photoAssetCache = createPhotoAssetCache();
+        const stopKeepAlive = keepWorkerAliveDuringDownload();
         const id = await diagnose('download_begin', { mode: options.mode, format: options.format,
             source: options.diagnosticSource, rows: items.length, parts: parts.length, photosEnabled, photoPermission });
         try {
@@ -841,7 +894,8 @@
             let count = 0, result;
             for (let index = 0; index < parts.length; index++) {
                 result = await downloadItems(parts[index], { ...options, diagnosticId: id,
-                    downloadSettings: settings, photoHostAccess: photoPermission,
+                    downloadSettings: settings, photoHostAccess: photoPermission, photoAssetCache,
+                    ...(populatedHeaders ? { populatedHeaders } : {}),
                     partNumber: index + 1, partCount: parts.length, startNumber: count + 1,
                     saveAs: parts.length === 1 });
                 if (!result?.success) break;
@@ -853,6 +907,9 @@
         } catch (error) {
             await diagnose('download_failed', { id, error: error.message });
             throw error;
+        } finally {
+            clearPhotoAssetCache(photoAssetCache);
+            stopKeepAlive();
         }
     }
 
@@ -885,18 +942,18 @@
             content = XPorterPDF.generate(allItems, options.profile || {}, {
                 ...options, lang: headerOpts.lang, translations
             });
-            mimeType = 'text/html;charset=utf-8;';
+            mimeType = 'text/html;charset=utf-8';
             extension = 'html';
         } else if (format === 'txt' && isPostRows) {
             content = XPorterCSV.generatePostsText(allItems, options.profile || {}, {
                 mode,
                 postSelection: options.postSelection || null
             });
-            mimeType = 'text/plain;charset=utf-8;';
+            mimeType = 'text/plain;charset=utf-8';
             extension = 'txt';
         } else if (format === 'json') {
             content = JSON.stringify(XPorterCSV.compactExportData(allItems), null, 2);
-            mimeType = 'application/json;charset=utf-8;';
+            mimeType = 'application/json;charset=utf-8';
             extension = 'json';
         } else if (format === 'xlsx') {
             const embedPhotos = embedsPhotos(format, mode, settings);
@@ -942,7 +999,7 @@
             extension = 'xlsx';
         } else {
             content = XPorterCSV.generateCSV(allItems, isUsers, headerOpts);
-            mimeType = 'text/csv;charset=utf-8;';
+            mimeType = 'text/csv;charset=utf-8';
             extension = 'csv';
         }
 
@@ -971,44 +1028,33 @@
 
     async function downloadSeenPosts(outputFormat) {
         const format = outputFormat === 'json' ? 'json' : 'csv';
-        const id = await diagnose('download_begin', { mode: 'seen_posts', source: 'seen_posts', format, parts: 1 });
+        // The popup may close while 50,000 rows are serialized.
+        const stopKeepAlive = keepWorkerAliveDuringDownload();
+        let id = null;
         try {
-            const result = await generateSeenPosts(format, id);
+            const posts = await XPorterPostDB.getAllPosts();
+            const partSize = getPartLimit(format, 'posts');
+            const partCount = Math.max(1, Math.ceil(posts.length / partSize));
+            id = await diagnose('download_begin', {
+                mode: 'seen_posts',
+                source: 'seen_posts',
+                format,
+                rows: posts.length,
+                parts: partCount
+            });
+            const result = await generateSeenPosts(posts, format, partSize, partCount, id);
             await diagnose(result?.success ? 'download_handoff' : 'download_failed', { id, error: result?.error, rows: result?.count });
             return result;
         } catch (error) {
-            await diagnose('download_failed', { id, error: error.message });
+            if (id) await diagnose('download_failed', { id, error: error.message });
             throw error;
+        } finally {
+            stopKeepAlive();
         }
     }
 
-    async function generateSeenPosts(outputFormat, diagnosticId) {
-        const posts = await XPorterPostDB.getAllPosts();
+    async function generateSeenPosts(posts, format, partSize, partCount, diagnosticId) {
         if (posts.length === 0) return { error: 'NO_DATA' };
-
-        const rows = posts.map(post => ({
-            ...post,
-            first_seen_at: post.first_seen_at ? new Date(post.first_seen_at).toISOString() : '',
-            last_seen_at: post.last_seen_at ? new Date(post.last_seen_at).toISOString() : ''
-        }));
-        const format = outputFormat === 'json' ? 'json' : 'csv';
-        let content;
-        let mimeType;
-
-        if (format === 'json') {
-            content = JSON.stringify(
-                XPorterCSV.compactExportData(
-                    rows.map(({ created_at_ms, ...post }) => post)
-                ),
-                null,
-                2
-            );
-            mimeType = 'application/json;charset=utf-8;';
-        } else {
-            // Plain row keys (the users path) with the feed column list.
-            content = XPorterCSV.generateCSV(rows, true, { candidateHeaders: FEED_EXPORT_HEADERS });
-            mimeType = 'text/csv;charset=utf-8;';
-        }
 
         // Local wall-clock time, like the main export filenames.
         const now = new Date();
@@ -1017,13 +1063,324 @@
             now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate()),
             pad(now.getHours()), pad(now.getMinutes()), pad(now.getSeconds())
         ].join('-');
-        const filename = `XPorter_seen_posts_${stamp}.${format}`;
-        const result = await startDownload(content, mimeType, filename, true, diagnosticId);
-        return result.success ? { ...result, count: rows.length, filename } : result;
+        // The whole 50,000-row database as one data: URL can exhaust the
+        // worker; serialize it in the same bounded parts as a post export.
+        const width = Math.max(3, String(partCount).length);
+        const filenames = [];
+        let result;
+        for (let index = 0; index < partCount; index++) {
+            const rows = posts.slice(index * partSize, (index + 1) * partSize).map(post => ({
+                ...post,
+                first_seen_at: post.first_seen_at ? new Date(post.first_seen_at).toISOString() : '',
+                last_seen_at: post.last_seen_at ? new Date(post.last_seen_at).toISOString() : ''
+            }));
+            let content;
+            let mimeType;
+            if (format === 'json') {
+                content = JSON.stringify(
+                    XPorterCSV.compactExportData(
+                        rows.map(({ created_at_ms, ...post }) => post)
+                    ),
+                    null,
+                    2
+                );
+                mimeType = 'application/json;charset=utf-8';
+            } else {
+                // Plain row keys (the users path) with the feed column list.
+                // Every part keeps the full column list so files line up.
+                content = XPorterCSV.generateCSV(rows, true, partCount > 1
+                    ? { candidateHeaders: FEED_EXPORT_HEADERS, populatedHeaders: FEED_EXPORT_HEADERS }
+                    : { candidateHeaders: FEED_EXPORT_HEADERS });
+                mimeType = 'text/csv;charset=utf-8';
+            }
+            const suffix = partCount > 1
+                ? `_part-${String(index + 1).padStart(width, '0')}-of-${String(partCount).padStart(width, '0')}`
+                : '';
+            const filename = `XPorter_seen_posts_${stamp}${suffix}.${format}`;
+            result = await startDownload(content, mimeType, filename, partCount === 1, diagnosticId);
+            if (!result.success) return result;
+            filenames.push(filename);
+        }
+        return partCount === 1
+            ? { ...result, count: posts.length, filename: filenames[0] }
+            : { success: true, count: posts.length, partCount, filenames };
     }
 
-    function startDownload(content, mimeType, filename, saveAs = true, diagnosticId = null) {
-        const blob = new Blob([content], { type: mimeType });
+    function canUseOffscreenAnchorDownload() {
+        return typeof chrome !== 'undefined' &&
+            typeof chrome.offscreen?.createDocument === 'function' &&
+            typeof chrome.downloads?.onCreated?.addListener === 'function' &&
+            typeof chrome.runtime?.sendMessage === 'function' &&
+            typeof chrome.runtime?.getURL === 'function' &&
+            typeof caches !== 'undefined' &&
+            typeof caches.open === 'function';
+    }
+
+    function randomDownloadKey() {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return `https://xporter.invalid/dl/${crypto.randomUUID()}`;
+        }
+        return `https://xporter.invalid/dl/${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    function waitMs(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function hasOffscreenDocument() {
+        const targetUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
+        if (typeof self !== 'undefined' && typeof self.clients?.matchAll === 'function') {
+            const matched = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+            if (matched.some(client => client.url === targetUrl)) return true;
+        }
+        if (typeof chrome.runtime?.getContexts === 'function') {
+            const contexts = await chrome.runtime.getContexts({
+                contextTypes: ['OFFSCREEN_DOCUMENT'],
+                documentUrls: [targetUrl]
+            });
+            return contexts.length > 0;
+        }
+        return false;
+    }
+
+    function withTimeout(promise, ms, errorCode, onTimeout = null) {
+        let timer = null;
+        return Promise.race([
+            promise,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                    try { onTimeout?.(); } catch (_) { /* best-effort */ }
+                    reject(new Error(errorCode));
+                }, ms);
+            })
+        ]).finally(() => {
+            if (timer !== null) clearTimeout(timer);
+        });
+    }
+
+    function reserveAnchorClickSlot() {
+        const slot = offscreenPacingChain.then(async () => {
+            const sinceLast = Date.now() - lastAnchorClickAt;
+            if (lastAnchorClickAt > 0 && sinceLast >= 0 && sinceLast < OFFSCREEN_MIN_INTERVAL_MS) {
+                await waitMs(OFFSCREEN_MIN_INTERVAL_MS - sinceLast);
+            }
+            lastAnchorClickAt = Date.now();
+        });
+        offscreenPacingChain = slot.catch(() => {});
+        return slot;
+    }
+
+    async function ensureOffscreenDocument() {
+        if (offscreenClosePromise) {
+            await offscreenClosePromise;
+        }
+        if (await hasOffscreenDocument()) return;
+        if (!offscreenCreatePromise) {
+            offscreenCreatePromise = chrome.offscreen.createDocument({
+                url: OFFSCREEN_PATH,
+                reasons: ['BLOBS'],
+                justification: 'Create blob URLs so exported files keep their intended filenames.'
+            }).catch((error) => {
+                if (!/single offscreen/i.test(String(error?.message || ''))) throw error;
+            }).finally(() => {
+                offscreenCreatePromise = null;
+            });
+        }
+        await offscreenCreatePromise;
+    }
+
+    function maybeCloseOffscreenDocument(knownOffscreenState = null) {
+        if (activeOffscreenDeliveries > 0 || pendingBlobDownloads.size > 0) return;
+        if (offscreenClosePromise) return;
+        if (knownOffscreenState && (knownOffscreenState.activeCount > 0 || knownOffscreenState.inFlightSaves > 0)) {
+            return;
+        }
+        if (typeof chrome !== 'undefined' && typeof chrome.offscreen?.closeDocument === 'function') {
+            offscreenClosePromise = (async () => {
+                if (!knownOffscreenState && typeof chrome.runtime?.sendMessage === 'function') {
+                    const ping = await sendOffscreenMessage({ target: 'xporter-save-file', type: 'PING' }).catch(() => null);
+                    if (ping && (ping.activeCount > 0 || ping.inFlightSaves > 0)) return;
+                }
+                if (activeOffscreenDeliveries > 0 || pendingBlobDownloads.size > 0) return;
+                await chrome.offscreen.closeDocument();
+            })()
+                .catch(() => {})
+                .finally(() => {
+                    offscreenClosePromise = null;
+                });
+        }
+    }
+
+    function sendOffscreenMessage(message) {
+        return new Promise((resolve, reject) => {
+            try {
+                const maybePromise = chrome.runtime.sendMessage(message, (response) => {
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message));
+                        return;
+                    }
+                    resolve(response);
+                });
+                if (maybePromise && typeof maybePromise.then === 'function') {
+                    maybePromise.then(resolve, reject);
+                }
+            } catch (error) {
+                reject(error);
+            }
+        });
+    }
+
+    function handleBlobDownloadChanged(change) {
+        if (!change?.state || !pendingBlobDownloads.has(change.id)) return;
+        if (['complete', 'interrupted'].includes(change.state.current)) {
+            releaseBlobDownload(change.id);
+        }
+    }
+
+    function releaseBlobDownload(downloadId) {
+        const entry = pendingBlobDownloads.get(downloadId);
+        if (!entry) return;
+        pendingBlobDownloads.delete(downloadId);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (pendingBlobDownloads.size === 0 && blobCleanupListenerAttached) {
+            blobCleanupListenerAttached = false;
+            try {
+                chrome.downloads?.onChanged?.removeListener?.(handleBlobDownloadChanged);
+            } catch (_) { /* best-effort */ }
+        }
+        sendOffscreenMessage({
+            target: 'xporter-save-file',
+            type: 'REVOKE_BLOB_URL',
+            blobUrl: entry.blobUrl
+        }).then((response) => {
+            maybeCloseOffscreenDocument(response || null);
+        }).catch(() => {
+            maybeCloseOffscreenDocument();
+        });
+    }
+
+    function trackBlobDownloadLifecycle(downloadId, blobUrl) {
+        const timer = setTimeout(() => releaseBlobDownload(downloadId), OFFSCREEN_CLEANUP_TIMEOUT_MS);
+        pendingBlobDownloads.set(downloadId, { blobUrl, timer });
+        if (!blobCleanupListenerAttached && typeof chrome.downloads?.onChanged?.addListener === 'function') {
+            blobCleanupListenerAttached = true;
+            chrome.downloads.onChanged.addListener(handleBlobDownloadChanged);
+        }
+        // Small files can finish before onChanged is attached; reconcile now.
+        if (typeof chrome.downloads?.search === 'function') {
+            Promise.resolve(chrome.downloads.search({ id: downloadId }))
+                .then((items) => {
+                    if (items?.[0] && ['complete', 'interrupted'].includes(items[0].state)) {
+                        releaseBlobDownload(downloadId);
+                    }
+                })
+                .catch(() => {});
+        }
+    }
+
+    async function deliverViaOffscreenAnchorOnce(blob, filename, signal = null) {
+        const assertActive = () => {
+            if (signal?.cancelled) throw new Error('OFFSCREEN_ATTEMPT_TIMEOUT');
+        };
+        const cacheKey = randomDownloadKey();
+        const cache = await caches.open(OFFSCREEN_CACHE_NAME);
+        assertActive();
+        await cache.put(cacheKey, new Response(blob, {
+            headers: { 'content-type': blob.type || 'application/octet-stream' }
+        }));
+        assertActive();
+
+        const extensionBlobPrefix = `blob:${chrome.runtime.getURL('')}`;
+        const seenCreated = [];
+        let targetBlobUrl = null;
+        let resolveCreated = null;
+        const createdPromise = new Promise((resolve) => {
+            resolveCreated = resolve;
+        });
+
+        const onCreated = (item) => {
+            if (!item || typeof item.url !== 'string') return;
+            if (!item.url.startsWith(extensionBlobPrefix)) return;
+            seenCreated.push(item);
+            if (targetBlobUrl && item.url === targetBlobUrl) {
+                resolveCreated(item);
+            }
+        };
+
+        let createdTimer = null;
+        let response = null;
+        try {
+            await ensureOffscreenDocument();
+            assertActive();
+            // Chromium silently drops the 11th download triggered within one
+            // second (crbug 860045). Serialize clicks across concurrent saves.
+            await reserveAnchorClickSlot();
+            assertActive();
+
+            chrome.downloads.onCreated.addListener(onCreated);
+
+            response = await sendOffscreenMessage({
+                target: 'xporter-save-file',
+                type: 'SAVE_CACHED_BLOB',
+                cacheKey,
+                filename
+            });
+            if (!response?.ok || !response.blobUrl) {
+                throw new Error(response?.error || 'OFFSCREEN_SAVE_FAILED');
+            }
+            if (signal?.cancelled) {
+                sendOffscreenMessage({
+                    target: 'xporter-save-file',
+                    type: 'REVOKE_BLOB_URL',
+                    blobUrl: response.blobUrl
+                }).catch(() => {});
+                throw new Error('OFFSCREEN_ATTEMPT_TIMEOUT');
+            }
+
+            targetBlobUrl = response.blobUrl;
+            const alreadySeen = seenCreated.find(item => item.url === targetBlobUrl);
+            let createdItem = alreadySeen || await Promise.race([
+                createdPromise,
+                new Promise((resolve) => {
+                    createdTimer = setTimeout(() => resolve(null), OFFSCREEN_CREATED_TIMEOUT_MS);
+                })
+            ]);
+
+            // Before retrying, check whether Chrome created the download late
+            // so we never save a duplicate copy of the file.
+            if (!createdItem && typeof chrome.downloads?.search === 'function') {
+                const matched = await Promise.resolve(
+                    chrome.downloads.search({ url: targetBlobUrl })
+                ).catch(() => []);
+                if (matched?.[0] && Number.isInteger(matched[0].id)) {
+                    createdItem = matched[0];
+                }
+            }
+            // Re-check seenCreated in case onCreated arrived while search() was in flight.
+            if (!createdItem) {
+                createdItem = seenCreated.find(item => item.url === targetBlobUrl) || null;
+            }
+
+            if (!createdItem || !Number.isInteger(createdItem.id)) {
+                sendOffscreenMessage({
+                    target: 'xporter-save-file',
+                    type: 'REVOKE_BLOB_URL',
+                    blobUrl: targetBlobUrl
+                }).catch(() => {});
+                throw new Error('OFFSCREEN_DOWNLOAD_TIMEOUT');
+            }
+
+            return { downloadId: createdItem.id, blobUrl: targetBlobUrl };
+        } finally {
+            if (createdTimer !== null) clearTimeout(createdTimer);
+            try {
+                chrome.downloads.onCreated.removeListener(onCreated);
+            } catch (_) { /* best-effort */ }
+            cache.delete(cacheKey).catch(() => {});
+        }
+    }
+
+    function startDownloadViaApi(blob, filename, saveAs = true, diagnosticId = null) {
         const reader = new FileReader();
         return new Promise((resolve) => {
             reader.onerror = () => resolve({ error: 'DOWNLOAD_FAILED' });
@@ -1051,6 +1408,45 @@
             };
             reader.readAsDataURL(blob);
         });
+    }
+
+    async function startDownload(content, mimeType, filename, saveAs = true, diagnosticId = null) {
+        const blob = new Blob([content], { type: mimeType });
+        if (canUseOffscreenAnchorDownload()) {
+            activeOffscreenDeliveries += 1;
+            const attemptTimeoutMs = Math.max(
+                100,
+                Number(XPORTER_CONFIG?.OFFSCREEN_DOWNLOAD_ATTEMPT_TIMEOUT_MS) || OFFSCREEN_ATTEMPT_TIMEOUT_MS
+            );
+            try {
+                let lastError = null;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    if (attempt > 0) await waitMs(OFFSCREEN_RETRY_DELAY_MS);
+                    const attemptSignal = { cancelled: false };
+                    try {
+                        const delivery = await withTimeout(
+                            deliverViaOffscreenAnchorOnce(blob, filename, attemptSignal),
+                            attemptTimeoutMs,
+                            'OFFSCREEN_ATTEMPT_TIMEOUT',
+                            () => { attemptSignal.cancelled = true; }
+                        );
+                        trackBlobDownloadLifecycle(delivery.downloadId, delivery.blobUrl);
+                        await Promise.resolve(
+                            globalThis.XPorterDownloadDiagnostics?.track(delivery.downloadId, diagnosticId, blob.size)
+                        ).catch(() => {});
+                        return { success: true, downloadId: delivery.downloadId };
+                    } catch (error) {
+                        attemptSignal.cancelled = true;
+                        lastError = error;
+                    }
+                }
+                XLog.warn?.('Offscreen anchor download failed; falling back to chrome.downloads:', lastError?.message);
+            } finally {
+                activeOffscreenDeliveries = Math.max(0, activeOffscreenDeliveries - 1);
+                maybeCloseOffscreenDocument();
+            }
+        }
+        return startDownloadViaApi(blob, filename, saveAs, diagnosticId);
     }
 
     globalThis.XPorterDownloads = {

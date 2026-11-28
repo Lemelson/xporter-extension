@@ -40,6 +40,11 @@ let rateLimiter = null;
 let bookmarkContextRateLimiter = null;
 let aboutRateLimiter = null;
 let aboutAccountCache = null;
+// False when this run's cache read failed: the in-memory cache then holds only
+// this run's lookups and must never overwrite the stored one.
+let aboutAccountCachePersistable = false;
+// True when lookups added entries since the last successful save.
+let aboutAccountCacheDirty = false;
 let searchCapture = null;
 let exportLoopPromise = null;
 let lastTransientStatus = null;
@@ -118,6 +123,14 @@ function downloadOwnsExportData() {
         return XPorterDownloads.isCurrentDataReadActive();
     }
     return XPorterDownloads.isCurrentDownloadActive?.() === true;
+}
+
+// True once a Start/Resume/clear has taken over the persisted export state;
+// a repair of the previous worker's interrupted run must not overwrite it.
+let exportStateEpoch = 0;
+
+function exportStartOwnsState() {
+    return !!currentExport || exportStarting || !!exportLoopPromise || exportDataMutationStarting;
 }
 
 function exportOwnsDownloadData() {
@@ -328,7 +341,13 @@ async function handleMessage(message, sender) {
                 await saveCurrentState({ bestEffort: true });
             }
             _overlayI18n = null; // language may have changed — reload overlay strings lazily
-            await applyAutoExpiration();
+            // The settings are already committed; expiry is housekeeping that reruns on
+            // history reads, and reporting failure here would roll back a persisted change.
+            try {
+                await applyAutoExpiration();
+            } catch (expiryError) {
+                XLog.warn('Auto-expiration after settings save failed:', expiryError?.message);
+            }
             XPorterFeedback.refresh(); // keep language/theme/settings snapshot fresh
             return { success: true };
 
@@ -367,6 +386,7 @@ async function handleMessage(message, sender) {
                 if (downloadOwnsExportData()) {
                     return { error: 'DOWNLOAD_IN_PROGRESS' };
                 }
+                exportStateEpoch += 1;
                 if (!await XPorterStorage.clearExportState()) {
                     return { error: 'STORAGE_FULL' };
                 }
@@ -511,6 +531,7 @@ async function withExportStartLatch(diagnosticContext, operation) {
     }
     if (downloadOwnsExportData()) return diagnosticRejection('DOWNLOAD_IN_PROGRESS', diagnosticContext);
     exportStarting = true;
+    exportStateEpoch += 1;
     try {
         return await operation();
     } finally {
@@ -547,6 +568,8 @@ async function _startExportInner({ username, dateFrom, dateTo, exportMode, outpu
     clearExportRateLimiters();
     rateLimiter = createRateLimiter(settings, mode);
     aboutAccountCache = null;
+    aboutAccountCachePersistable = false;
+    aboutAccountCacheDirty = false;
     lastTransientStatus = null;
     _overlayI18n = null; // re-read the UI language for this export's overlay
 
@@ -678,6 +701,11 @@ async function runExportLoop() {
 
         currentExport.userId = userInfo.id || currentExport.userId;
         currentExport.userInfo = userInfo;
+        if (userInfo.isProtected) {
+            const viewer = await Promise.resolve(XPorterStorage.loadCurrentAccount?.()).catch(() => null);
+            currentExport.viewerIsOwner = !!viewer?.username && !!userInfo.screenName &&
+                viewer.username.toLowerCase() === String(userInfo.screenName).toLowerCase();
+        }
         currentExport.status = 'fetching';
         recordUsagePhase('fetching');
         await saveCurrentState();
@@ -752,9 +780,7 @@ async function runExportLoop() {
         if (error.message === 'ABORTED') {
             // Flush remaining buffer
             await flushExportBuffer();
-            if (aboutAccountCache) {
-                await XPorterStorage.saveAboutAccountCache(aboutAccountCache).catch(() => false);
-            }
+            await persistAboutAccountCache();
             currentExport.running = false;
             currentExport.status = 'stopped';
             await saveCurrentState();
@@ -872,6 +898,20 @@ function createRecentIdTracker(seed, requestedLimit) {
     };
 }
 
+// Counts row IDs absent from both the bounded recent scanned window and the
+// preloaded saved IDs, recording them as scanned. Filtering happens later.
+// scannedIds is a createRecentIdTracker window (gotcha 17): X repeats rows
+// from recent pages, so a fixed window still detects the stall.
+function countNewRawIds(rows, scannedIds, seenIds) {
+    let count = 0;
+    for (const row of (Array.isArray(rows) ? rows : [])) {
+        const id = String(row?.id || '');
+        if (!id || seenIds.has(id)) continue;
+        if (scannedIds.add(id)) count++;
+    }
+    return count;
+}
+
 function quantityLimitReached() {
     const limit = currentExport?.settings?.quantityLimit || 0;
     return limit > 0 && currentExport.tweetCount >= limit;
@@ -916,6 +956,13 @@ async function flushExportBuffer() {
         throw new Error('STORAGE_FULL');
     }
     currentExport.totalBatches++;
+    // X can send the pinned post again long after the bounded recent-ID
+    // window has evicted it. Remember saved pinned IDs for the whole run.
+    for (const item of currentExport.tweetBuffer) {
+        if (!item?.is_pinned || !item.id) continue;
+        currentExport.pinnedIds ||= [];
+        if (!currentExport.pinnedIds.includes(item.id)) currentExport.pinnedIds.push(item.id);
+    }
     currentExport.tweetBuffer = [];
 }
 
@@ -936,19 +983,21 @@ async function _fetchPostsLoop() {
                 tweet.type === 'reply') return false;
         }
 
-        // The combined timeline contains foreign conversation rows. X may omit
-        // their display fields, so username-only filtering can mistake a
+        // Reply-bearing timelines contain foreign conversation rows. X may
+        // omit their display fields, so username-only filtering can mistake a
         // foreign parent for a target-profile post and later backfill the
-        // target's name. Prefer the stable internal author id when available;
-        // an unidentified combined-feed row is context only, never primary.
-        if (profileFeed === 'legacy_with_replies') {
-            const expectedAuthorId = String(currentExport.userId || '');
-            const actualAuthorId = String(tweet?._author_id || '');
-            if (expectedAuthorId && actualAuthorId) {
-                return actualAuthorId === expectedAuthorId;
-            }
-            if (!tweet.author_username) return false;
+        // target's name. The stable internal author id decides every profile
+        // feed when both ids are known (a repost row carries the reposter's
+        // id). An unidentified row in either reply-bearing feed is context
+        // only, never primary; originals/UserTweets rows may legitimately
+        // omit repeated author fields and are backfilled below.
+        const expectedAuthorId = String(currentExport.userId || '');
+        const actualAuthorId = String(tweet?._author_id || '');
+        if (expectedAuthorId && actualAuthorId) {
+            return actualAuthorId === expectedAuthorId;
         }
+        if ((profileFeed === 'legacy_with_replies' || profileFeed === 'replies') &&
+            !tweet.author_username) return false;
 
         // Reply timelines can contain foreign conversation rows so X can draw
         // context. The parser already attached a matching direct parent (and a
@@ -1090,6 +1139,13 @@ function protectedFirstPagePending() {
         !currentExport.totalBatches;
 }
 
+// An empty first page proves nothing for someone X lets in: the owner or an
+// approved follower simply has no rows for this selection.
+function viewerCanReadProtected() {
+    return currentExport?.userInfo?.viewerFollows === true ||
+        currentExport?.viewerIsOwner === true;
+}
+
 async function fetchFirstPageGuarded(request, rowsOf) {
     const probe = protectedFirstPagePending();
     let result;
@@ -1102,7 +1158,8 @@ async function fetchFirstPageGuarded(request, rowsOf) {
         }
         throw error;
     }
-    if (probe && currentExport.running && rowsOf(result).length === 0) {
+    if (probe && currentExport.running && rowsOf(result).length === 0 &&
+        !viewerCanReadProtected()) {
         throw new Error('ACCOUNT_PRIVATE');
     }
     return result;
@@ -1123,6 +1180,10 @@ async function _fetchPostTimelineLoop(fetchPage, acceptTweet, { maxNewItems = 0,
     const seenIds = new Set();
     await preloadSeenIds(seenIds);
     const recentIds = createRecentIdTracker(seenIds);
+    // Raw row IDs observed during this run, before filtering. Only new IDs
+    // count as source progress; a fresh cursor alone does not.
+    const scannedIds = createRecentIdTracker(null, XPORTER_CONFIG.RECENT_EXPORT_ID_LIMIT);
+    const maxNoProgressPages = XPORTER_CONFIG.TIMELINE_MAX_NO_PROGRESS_PAGES || 3;
 
     while (hasMore && currentExport.running) {
         // Check quantity limit
@@ -1144,11 +1205,13 @@ async function _fetchPostTimelineLoop(fetchPage, acceptTweet, { maxNewItems = 0,
         }
 
         const countBeforePage = currentExport.tweetCount;
+        const newRawIds = countNewRawIds(result.tweets, scannedIds, seenIds);
 
         for (const tweet of (result.tweets || [])) {
             if (!currentExport.running) break;
             if (!acceptTweet(tweet)) continue;
 
+            if (currentExport.pinnedIds?.includes(tweet.id)) continue;
             if (!recentIds.add(tweet.id)) continue;
             if (quantityLimitReached()) {
                 hasMore = false;
@@ -1191,13 +1254,14 @@ async function _fetchPostTimelineLoop(fetchPage, acceptTweet, { maxNewItems = 0,
         const limitReachedThisPage = quantityLimitReached();
         if (limitReachedThisPage) hasMore = false;
 
-        // Forward progress is measured AFTER filtering and de-duplication. X
-        // occasionally repeats a non-empty page with the same cursor; treating
-        // raw rows as progress made the loop spin forever at a fixed count and
-        // every Resume repeated the same no-op page.
+        // Forward progress means accepted rows or raw row IDs not seen before
+        // in this run (filtered foreign rows still page a replies feed). X
+        // repeats pages and ends timelines with cursor-only pages that still
+        // carry a fresh Bottom cursor; counting cursor movement or repeated
+        // rows as progress made the loop spin forever at a fixed count.
         const acceptedNew = currentExport.tweetCount - countBeforePage;
         const cursorAdvanced = !!result.nextCursor && result.nextCursor !== requestCursor;
-        noProgressPages = (acceptedNew > 0 || cursorAdvanced) ? 0 : (noProgressPages + 1);
+        noProgressPages = (acceptedNew > 0 || newRawIds > 0) ? 0 : (noProgressPages + 1);
 
         // Commit rows before mutating the cursor or completion reason.
         // On a failed write the error handler must persist the current page.
@@ -1211,16 +1275,12 @@ async function _fetchPostTimelineLoop(fetchPage, acceptTweet, { maxNewItems = 0,
         // Update cursor
         // Keep the current cursor when stopping on a quantity limit so resume
         // can refetch the same page and skip already-saved IDs.
-        if (hasMore && cursorAdvanced) {
+        if (hasMore && (!result.nextCursor || noProgressPages >= maxNoProgressPages)) {
+            currentExport.completionReason = 'source_exhausted';
+            currentExport.cursor = null;
+            hasMore = false;
+        } else if (hasMore && cursorAdvanced) {
             currentExport.cursor = result.nextCursor;
-        } else if (hasMore && !result.nextCursor) {
-            currentExport.completionReason = 'source_exhausted';
-            currentExport.cursor = null;
-            hasMore = false;
-        } else if (hasMore && noProgressPages >= 3) {
-            currentExport.completionReason = 'source_exhausted';
-            currentExport.cursor = null;
-            hasMore = false;
         }
 
         // Rows are durable; the advanced cursor can now be persisted.
@@ -1333,10 +1393,10 @@ async function _fetchPostsByDateRangeLoop() {
     let badPages = 0;
     let failedPage = null;
     // 429s have their own budget: the user's X-limit wait setting, like the
-    // RateLimitManager, instead of the 3-strike failure budget.
+    // RateLimitManager, instead of the 3-strike failure budget. It is re-read
+    // on every 429, so a live setting change applies to the next wait.
     let rateLimitedSince = null;
     let rateLimitedPages = 0;
-    const rateLimitBudgetMs = resolveRateLimitWaitMinutes(currentExport.settings || {}) * 60 * 1000;
     // Every raw row ID seen in this run. A page is progress only when it
     // reveals at least one ID not seen before, whatever its cursor says.
     const scannedIds = new Set();
@@ -1403,6 +1463,7 @@ async function _fetchPostsByDateRangeLoop() {
                 if (failure === 'RATE_LIMITED') {
                     rateLimitedSince ??= Date.now();
                     rateLimitedPages += 1;
+                    const rateLimitBudgetMs = resolveRateLimitWaitMinutes(currentExport.settings || {}) * 60 * 1000;
                     const budgetLeft = rateLimitBudgetMs - (Date.now() - rateLimitedSince);
                     if (budgetLeft < 1000) throw new Error(failure);
                     const duration = searchRateLimitWaitMs(payload, rateLimitedPages, budgetLeft);
@@ -1429,7 +1490,7 @@ async function _fetchPostsByDateRangeLoop() {
             rateLimitedPages = 0;
             hasPartialSearchResults ||= parsed.hasPartialErrors === true;
             const pageRows = parsed.tweets || [];
-            if (probeProtected && pageRows.length === 0) {
+            if (probeProtected && pageRows.length === 0 && !viewerCanReadProtected()) {
                 throw new Error('ACCOUNT_PRIVATE');
             }
             probeProtected = false;
@@ -1860,9 +1921,20 @@ async function _fetchUsersLoop() {
     const seenIds = new Set();
     await preloadSeenIds(seenIds);
     const recentIds = createRecentIdTracker(seenIds);
+    // See _fetchPostTimelineLoop: only new raw user IDs are source progress.
+    const scannedIds = createRecentIdTracker(null, XPORTER_CONFIG.RECENT_EXPORT_ID_LIMIT);
+    const maxNoProgressPages = XPORTER_CONFIG.TIMELINE_MAX_NO_PROGRESS_PAGES || 3;
     const includeAboutDetails = currentExport.settings?.includeAboutAccountDetails === true;
     if (includeAboutDetails) {
-        aboutAccountCache = await XPorterStorage.loadAboutAccountCache();
+        try {
+            aboutAccountCache = await XPorterStorage.loadAboutAccountCache();
+            aboutAccountCachePersistable = true;
+        } catch (error) {
+            XLog.warn('About this Account cache unreadable; using an in-memory cache for this run');
+            aboutAccountCache = {};
+            aboutAccountCachePersistable = false;
+        }
+        aboutAccountCacheDirty = false;
         if (!aboutRateLimiter) {
             aboutRateLimiter = createRateLimiter(currentExport.settings, 'about_account');
             aboutRateLimiter.onStatusChange((event) => {
@@ -1908,10 +1980,14 @@ async function _fetchUsersLoop() {
 
         const users = Array.isArray(result.users) ? result.users : [];
         const countBeforePage = currentExport.tweetCount;
+        const newRawIds = countNewRawIds(users, scannedIds, seenIds);
         const expectedListCount = getExpectedItemCount();
         const unexpectedInitialEmpty = users.length === 0 &&
             currentExport.tweetCount === 0 &&
             !currentExport.cursor &&
+            // The profile only reports all followers; zero verified ones is
+            // a legitimate empty list, not a failed first page.
+            currentExport.exportMode !== 'verified_followers' &&
             expectedListCount !== 0;
 
         if (users.length === 0) {
@@ -1983,7 +2059,7 @@ async function _fetchUsersLoop() {
 
         const acceptedNew = currentExport.tweetCount - countBeforePage;
         const cursorAdvanced = !!result.nextCursor && result.nextCursor !== requestCursor;
-        noProgressPages = (acceptedNew > 0 || cursorAdvanced) ? 0 : (noProgressPages + 1);
+        noProgressPages = (acceptedNew > 0 || newRawIds > 0) ? 0 : (noProgressPages + 1);
 
         // Commit rows before mutating the cursor or completion reason.
         // On a failed write the error handler must persist the current page.
@@ -1994,19 +2070,21 @@ async function _fetchUsersLoop() {
         if (result.partialError) throw new Error(result.partialError);
         if (limitReachedThisPage) currentExport.completionReason = 'limit_reached';
 
-        // Update cursor
-        if (hasMore && cursorAdvanced) {
-            currentExport.cursor = result.nextCursor;
-        } else if (hasMore && !unexpectedInitialEmpty &&
-            (!result.nextCursor || noProgressPages >= 3)) {
+        // Update cursor. A stall ends the run even while the cursor advances.
+        if (hasMore && !unexpectedInitialEmpty &&
+            (!result.nextCursor || noProgressPages >= maxNoProgressPages)) {
             currentExport.completionReason = 'source_exhausted';
             currentExport.cursor = null;
             hasMore = false;
+        } else if (hasMore && cursorAdvanced && !unexpectedInitialEmpty) {
+            // An unexpected empty first page is retried as the same request;
+            // following its cursor would turn the failure into a 0-row success.
+            currentExport.cursor = result.nextCursor;
         }
 
         // Rows were committed before advancing the cursor.
         if (includeAboutDetails) {
-            const cached = await XPorterStorage.saveAboutAccountCache(aboutAccountCache);
+            const cached = await persistAboutAccountCache();
             if (!cached) XLog.warn('Could not persist About this Account cache');
         }
         await saveCurrentState();
@@ -2100,6 +2178,23 @@ async function enrichUsersWithAboutDetails(users, onBatch = null) {
     }
 }
 
+// Saves the About cache only when it was read successfully and gained entries
+// since the last save. Returns false only when a needed write failed.
+async function persistAboutAccountCache() {
+    if (!aboutAccountCache || !aboutAccountCachePersistable || !aboutAccountCacheDirty) return true;
+    // Cleared before the write so a lookup finishing mid-save stays dirty.
+    aboutAccountCacheDirty = false;
+    const saved = await XPorterStorage.saveAboutAccountCache(aboutAccountCache).catch(() => false);
+    if (!saved) aboutAccountCacheDirty = true;
+    return saved;
+}
+
+const ABOUT_TRANSIENT_ERRORS = new Set([
+    'NETWORK_TIMEOUT', 'NETWORK_ERROR', 'AUTH_ERROR', 'STALE_QUERY_ID',
+    'GRAPHQL_TRANSIENT', 'ENDPOINT_DISCOVERY_FAILED', 'NOT_LOGGED_IN',
+    'COOKIE_READ_FAILED', 'INVALID_JSON_RESPONSE', 'API_SERVER_ERROR'
+]);
+
 async function enrichUserWithAboutDetails(user) {
     const key = String(user?.id || user?.username || '').toLowerCase();
     const cached = key ? aboutAccountCache?.[key] : null;
@@ -2107,20 +2202,25 @@ async function enrichUserWithAboutDetails(user) {
 
     let about = {};
     let failed = false;
+    let transient = false;
     try {
         about = await XPorterAPI.getAccountAbout(user.username);
     } catch (error) {
         if (['ABORTED', 'RATE_LIMITED'].includes(error.message)) throw error;
         failed = true;
+        transient = ABOUT_TRANSIENT_ERRORS.has(error.message);
         XLog.warn(`About this Account unavailable for @${user.username}:`, error.message);
     }
 
-    if (key) {
+    // A connection, session or query-id problem says nothing about this
+    // account; caching it would blank the columns for the next hour.
+    if (key && !transient) {
         aboutAccountCache[key] = {
             cachedAt: Date.now(),
             failed,
             data: about
         };
+        aboutAccountCacheDirty = true;
     }
     return { ...user, ...aboutDetailsForUser(about) };
 }
@@ -2295,6 +2395,8 @@ async function _resumeExportInner(extraItems, { postsOnlyFallback = false } = {}
     clearExportRateLimiters();
     rateLimiter = createRateLimiter(settings, savedState.exportMode || 'posts');
     aboutAccountCache = null;
+    aboutAccountCachePersistable = false;
+    aboutAccountCacheDirty = false;
     lastTransientStatus = null;
     // Restore request counters so the batch/cooldown rhythm and the "batch N"
     // indicator stay accurate after resuming (previously reset to zero).
@@ -2331,6 +2433,7 @@ async function _resumeExportInner(extraItems, { postsOnlyFallback = false } = {}
         postFeedIndex: postsOnlyFallback
             ? 0
             : (savedState.postFeedIndex || 0) + (advanceToNextFeed ? 1 : 0),
+        pinnedIds: Array.isArray(savedState.pinnedIds) ? savedState.pinnedIds : [],
         startedAt: savedState.startedAt,
         dateSnapshotAt: savedState.dateSnapshotAt || savedState.startedAt,
         status: 'fetching',
@@ -2420,10 +2523,11 @@ async function finalizeFinishedSavedExport(savedState) {
     };
 }
 
-async function getExportStatus() {
+async function getExportStatus(retried = false) {
     // Expire terminal data even while this worker still holds it in memory.
     const savedSettings = currentExport?.running ? null : await applyAutoExpiration();
     const liveState = currentExport;
+    const repairEpoch = exportStateEpoch;
     const state = liveState || await XPorterStorage.loadExportState();
     if (!state) return { running: false, status: 'idle' };
 
@@ -2433,12 +2537,20 @@ async function getExportStatus() {
         state.running = false;
         state.status = 'stopped';
         await closeOrphanedSearchTab(state);
+        // A Start/Resume/Clear that began during these awaits owns the saved state;
+        // re-read instead of returning the stale snapshot.
+        if (exportStartOwnsState() || repairEpoch !== exportStateEpoch) {
+            return retried ? { running: false, status: 'idle' } : getExportStatus(true);
+        }
         await XPorterStorage.saveExportState(state);
     }
     // Older builds could persist a count with no batches behind it; the popup
     // then offers a Download that always answers "No data". Clamp it.
     if (!liveState && !state.running && !state.totalBatches && state.tweetCount > 0) {
         state.tweetCount = 0;
+        if (exportStartOwnsState() || repairEpoch !== exportStateEpoch) {
+            return retried ? { running: false, status: 'idle' } : getExportStatus(true);
+        }
         await XPorterStorage.saveExportState(state);
     }
 
@@ -2514,6 +2626,7 @@ async function saveCurrentState({ bestEffort = false } = {}) {
         cursor: currentExport.cursor,
         postFeedPlan: currentExport.postFeedPlan || null,
         postFeedIndex: currentExport.postFeedIndex || 0,
+        pinnedIds: currentExport.pinnedIds || [],
         // Persist only rows that are actually on disk. A live-settings save can
         // land mid-page while up to 49 counted rows still sit in tweetBuffer;
         // persisting the in-memory count there is how "48 collected" ends up
@@ -2687,9 +2800,7 @@ function launchExportLoop(logPrefix) {
             // Same for About lookups: they are only saved at page end, so an
             // error mid-page would repeat every request on Resume — against the
             // endpoint that just rate-limited us.
-            if (aboutAccountCache) {
-                await XPorterStorage.saveAboutAccountCache(aboutAccountCache).catch(() => false);
-            }
+            await persistAboutAccountCache();
 
             // The user already pressed Stop — a late failure from the aborted
             // in-flight request must land as the 'stopped' they asked for,
@@ -2793,16 +2904,20 @@ async function closeOrphanedSearchTab(state) {
 
 chrome.runtime.onStartup.addListener(async () => {
     try {
+        const repairEpoch = exportStateEpoch;
         const state = await XPorterStorage.loadExportState();
         if (state && state.running) {
             XLog.log('Resuming interrupted export...');
             state.running = false;
             state.status = 'stopped';
             await closeOrphanedSearchTab(state);
-            await XPorterStorage.saveExportState(state);
-            // The pre-restart badge still shows a live count — reflect reality:
-            // the export survived as a resumable 'stopped', not as running.
-            setBadge('II', BADGE_COLORS.stop);
+            // A Start/Resume/Clear that began meanwhile owns the saved state.
+            if (!exportStartOwnsState() && repairEpoch === exportStateEpoch) {
+                await XPorterStorage.saveExportState(state);
+                // The pre-restart badge still shows a live count — reflect reality:
+                // the export survived as a resumable 'stopped', not as running.
+                setBadge('II', BADGE_COLORS.stop);
+            }
         } else {
             setBadge(''); // don't carry a stale badge into a fresh session
         }
@@ -2839,11 +2954,12 @@ chrome.runtime.onInstalled.addListener(async () => {
 // was interrupted when Chrome killed the previous worker. Mark it resumable
 // and close its orphaned search tab now instead of waiting for the popup.
 async function repairInterruptedExportOnWake() {
+    const repairEpoch = exportStateEpoch;
     const state = await XPorterStorage.loadExportState();
     if (!state?.running) return;
     await closeOrphanedSearchTab(state);
-    // A Start/Resume that arrived meanwhile owns the state now.
-    if (currentExport || exportStarting || exportLoopPromise || exportDataMutationStarting) return;
+    // A Start/Resume/Clear that arrived meanwhile owns the state now.
+    if (exportStartOwnsState() || repairEpoch !== exportStateEpoch) return;
     state.running = false;
     state.status = 'stopped';
     await XPorterStorage.saveExportState(state);

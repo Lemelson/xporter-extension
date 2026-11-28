@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Export terminé. Les réponses n’ont pas été incluses.",
   "postsOnlyHistory": "Réponses non incluses",
   "errEndpointFailed": "Impossible de se connecter à X. Vérifiez que x.com s’ouvre, puis réessayez.",
+  "errNetworkRetry": "Connexion à X interrompue",
   "errorTitle": "Erreur",
   "autoExpireState": "Supprimer automatiquement les données d’export",
   "autoExpireHelp": "**Supprime les données d’export enregistrées localement après le nombre d’heures choisi pour libérer de l’espace.** Seuls les exports terminés sont supprimés ; un export en pause qui peut encore être repris est conservé jusqu’à ce que vous le terminiez ou l’abandonniez. Les entrées restent dans l’historique, mais leurs données supprimées ne peuvent plus être téléchargées depuis XPorter. Les posts de vos fils ont leur propre bouton d’effacement et ne sont pas concernés. Les fichiers déjà téléchargés ne sont pas concernés.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Ce format est réservé aux posts et aux signets.",
   "pdfPartial": "Voici les lignes collectées jusqu’ici. L’export d’origine n’est pas encore terminé.",
   "update203Title": "Archives imprimables et corrections d’export",
-  "update203Body": "• Correction des fenêtres de confirmation, du sélecteur de thème et des notifications qui pouvaient ne plus répondre. Les détails « À propos de ce compte » et les aperçus photo XLSX peuvent de nouveau être activés.\n• Ajout d’archives imprimables pour les publications et les signets, avec les descriptions des images.\n• Amélioration de la reprise des exports et de la conservation des résultats enregistrés.\n• Amélioration des exports par période et de la gestion des erreurs de téléchargement."
+  "update203Body": "• Correction des fenêtres de confirmation, du sélecteur de thème et des notifications qui pouvaient ne plus répondre. Les détails « À propos de ce compte » et les aperçus photo XLSX peuvent de nouveau être activés.\n• Ajout d’archives imprimables pour les publications et les signets, avec les descriptions des images.\n• Amélioration de la reprise des exports et de la conservation des résultats enregistrés.\n• Amélioration des exports par période et de la gestion des erreurs de téléchargement.",
+  "update205Title": "Noms de fichiers fiables et correctifs d’export",
+  "update205Body": "• Correction d’un problème où les fichiers exportés étaient enregistrés sous un nom générique (comme « download.csv ») lorsqu’une autre extension gère les téléchargements. L’enregistrement suit désormais le réglage du navigateur « Demander où enregistrer chaque fichier ».\n• Ajout des badges bleus vérifiés aux exports d’abonnés et d’abonnements, ainsi que des URL d’avatar d’auteur pour les publications et signets.\n• Correction des publications épinglées en double, de la pagination bloquée, de l’attente des limites, de la progression multi-fichiers et du contraste du thème Cobalt."
 }

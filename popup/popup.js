@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const startBtn = document.getElementById('startBtn');
     const stopBtn = document.getElementById('stopBtn');
     const downloadBtn = document.getElementById('downloadBtn');
+    const downloadSubLabel = document.getElementById('downloadSubLabel');
     const copyBtn = document.getElementById('copyBtn');
     const resumeBtn = document.getElementById('resumeBtn');
     const resumeQuantity = document.getElementById('resumeQuantity');
@@ -75,6 +76,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     let seenPostsView = null;
     let historyView = null;
     let lastDownloadPlan = null;
+    // Copy state the last status render used; a plan reply that changes it
+    // re-renders the status actions (a multipart TXT plan cannot be copied).
+    let renderedTxtCopyBlocked = false;
     let downloadPlanRequest = 0;
     let downloadInProgress = false;
     let downloadRequestPending = false;
@@ -121,44 +125,57 @@ document.addEventListener('DOMContentLoaded', async () => {
     // "Stopping…" instead of flipping back to an active-looking status.
     let stopPending = false;
 
-    function handleStatusUpdate(state) {
+    function handleStatusUpdate(state, options) {
         if (state.running && Date.now() < ignoreRunningUntil) return;
         if (!uiReady) {
             bufferedState = state;
             return;
         }
-        updateUI(state);
+        updateUI(state, options);
     }
 
     // Busy-label source for re-rendering after a language switch: the latest
     // current-export progress event, or null while the request is preparing.
     let lastDownloadProgress = null;
 
+    // Multipart downloads keep the file counter (1 / 7) on the button; the
+    // stage inside the current file (photos 84/100, building) is the smaller
+    // second line. A single file has no file counter, so its stage leads.
     function renderDownloadProgress(message = lastDownloadProgress) {
         const downloadLabel = downloadBtn.querySelector('[data-i18n="download"]');
         if (!message) {
             downloadLabel.textContent = t('preparing');
+            setDownloadSubLabel('');
             return;
         }
+        let stageText = '';
+        let stageLabel = t('preparing');
         if (message.stage === 'photos') {
             const current = formatNumber(message.photoCurrent || 0, currentLang);
             const total = formatNumber(message.photoTotal || 0, currentLang);
-            downloadLabel.textContent = `${current} / ${total}`;
-            statusMessage.textContent = templateText(
-                'downloadStagePhotos',
-                { current, total }
-            );
+            stageText = templateText('downloadStagePhotos', { current, total });
+            stageLabel = `${current} / ${total}`;
         } else if (message.stage === 'building_xlsx') {
-            downloadLabel.textContent = t('preparing');
-            statusMessage.textContent = t('downloadStageBuildingXlsx');
-        } else {
+            stageText = t('downloadStageBuildingXlsx');
+        }
+        if (message.partCount > 1 || !stageText) {
             downloadLabel.textContent =
                 `${message.partNumber} / ${message.partCount}`;
             statusMessage.textContent = templateText(
                 'downloadingPart',
                 { current: message.partNumber, total: message.partCount }
             );
+            setDownloadSubLabel(stageText);
+        } else {
+            downloadLabel.textContent = stageLabel;
+            statusMessage.textContent = stageText;
+            setDownloadSubLabel('');
         }
+    }
+
+    function setDownloadSubLabel(text) {
+        downloadSubLabel.textContent = text;
+        downloadSubLabel.classList.toggle('hidden', !text);
     }
 
     function handleDownloadUpdate(message) {
@@ -205,7 +222,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     chrome.runtime.onMessage.addListener((message) => {
         if (message.type === 'EXPORT_STATUS_UPDATE') {
-            handleStatusUpdate(message);
+            handleStatusUpdate(message, { broadcast: true });
         } else if (message.type === 'DOWNLOAD_PROGRESS' ||
             message.type === 'DOWNLOAD_COMPLETE' || message.type === 'DOWNLOAD_ERROR') {
             handleDownloadUpdate(message);
@@ -530,6 +547,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         downloadInProgress = busy;
         downloadBtn.disabled = busy;
         downloadBtn.classList.toggle('is-busy', busy);
+        if (!busy) setDownloadSubLabel('');
         document.getElementById('exportStatus')?.classList.toggle('is-downloading', busy);
         xlsxPhotoLinks.disabled = busy;
         xlsxPhotoEmbed.disabled = busy;
@@ -539,8 +557,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         resumeBtn.disabled = busy;
     }
 
+    function isTxtCopyBlocked(plan = lastDownloadPlan) {
+        return outputFormat.value === 'txt' && !!plan?.multipart &&
+            (plan.format || outputFormat.value) === 'txt';
+    }
+
     function renderDownloadPlan(plan) {
         lastDownloadPlan = plan || null;
+        if (lastExportState && !lastExportState.running &&
+            isTxtCopyBlocked() !== renderedTxtCopyBlocked) {
+            renderExportStatus(lastExportState);
+        }
         const label = downloadBtn.querySelector('[data-i18n="download"]');
         if (plan?.active) {
             setDownloadBusy(true);
@@ -564,7 +591,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!downloadInProgress) {
             label.textContent = outputFormat.value === 'pdf' ? t('pdfDownload') : templateText('downloadRows', { count: formatNumber(plan.count ?? lastItemCount, currentLang) });
         }
-        if (outputFormat.value === 'txt') copyBtn.classList.add('hidden');
+        if (isTxtCopyBlocked(plan)) {
+            copyBtn.classList.add('hidden');
+            document.getElementById('statusActionStack').classList.remove('txt-actions');
+        }
     }
 
     async function refreshDownloadPlan(state = lastExportState) {
@@ -987,7 +1017,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ==================== Auto-fill Username from Active Tab ====================
     // Only when truly idle — a finished export's username must not be
     // overwritten by whatever profile happens to be in the active tab.
-    const isIdle = !status || status.status === 'idle';
+    // A broadcast buffered during init is newer than the snapshot.
+    const isIdle = (!status || status.status === 'idle') &&
+        (!lastExportState || lastExportState.status === 'idle');
     if (isIdle) {
         const activeTab = activeTabs[0];
         const tabUsername = activeTab?.url ? extractUsernameFromInput(activeTab.url) : '';
@@ -1118,7 +1150,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (stopBtn.disabled) return;
         stopPending = true;
         stopBtn.disabled = true;
-        statusMessage.textContent = t('ovStopping');
+        exportStatusView.showStopping();
         // In-flight `running:true` broadcasts must not flip the UI back
         // after the local stopped render below.
         ignoreRunningUntil = Date.now() + 1500;
@@ -1140,6 +1172,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (lastExportState) updateUI(lastExportState);
             return;
         }
+        // The reply can take seconds (the loop unwinds and saves first), so
+        // the guard set before the request may already have expired.
+        ignoreRunningUntil = Date.now() + 1500;
         updateUI({
             ...lastExportState,
             running: false,
@@ -1290,13 +1325,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ==================== UI Update Function ====================
-    function updateUI(state) {
+    function renderExportStatus(state) {
+        renderedTxtCopyBlocked = isTxtCopyBlocked();
+        const view = exportStatusView.render({
+            ...state,
+            exportMode: state.exportMode || exportMode.value,
+            outputFormat: outputFormat.value,
+            txtCopyBlocked: renderedTxtCopyBlocked,
+            tweetCount: lastItemCount,
+            expectedTweets: lastExpectedItems,
+            quantityLimit: lastQuantityLimit
+        }, { username: usernameInput.value, stopping: stopPending });
+        resumeAddsItems = view.resumeAddsItems;
+    }
+
+    function updateUI(state, { broadcast = false } = {}) {
         if (!state?.status) return;
         if (!statusAvailable) {
             statusAvailable = true;
             startBtn.disabled = false;
             newExportBtn.disabled = downloadInProgress;
         }
+        const previousStatus = lastExportState?.status;
         lastExportState = { ...state };
         if (state.tweetCount != null) lastItemCount = state.tweetCount;
         if (state.expectedTweets != null) lastExpectedItems = state.expectedTweets;
@@ -1311,20 +1361,17 @@ document.addEventListener('DOMContentLoaded', async () => {
             stopBtn.disabled = false;
         }
         applyModeUI(mode);
-        const view = exportStatusView.render({
-            ...state,
-            exportMode: mode,
-            outputFormat: outputFormat.value,
-            tweetCount: lastItemCount,
-            expectedTweets: lastExpectedItems,
-            quantityLimit: lastQuantityLimit
-        }, { username: usernameInput.value });
-        resumeAddsItems = view.resumeAddsItems;
-        // A Stop request is still settling: never show an active status line.
-        if (state.running && stopPending) statusMessage.textContent = t('ovStopping');
+        renderExportStatus(state);
         if (state.status === 'complete' && !ratePromptCounted) {
             ratePromptCounted = true;
             window.XPorterRatePrompt?.incrementExports(ratePromptExportKey(state));
+        }
+        // An open Export History list shows the entry this export just saved.
+        // The worker broadcasts 'complete' once, after the history write; a
+        // poll can see the in-memory 'complete' before that write lands.
+        if (state.status === 'complete' &&
+            (broadcast || (previousStatus && previousStatus !== 'complete'))) {
+            void historyView?.reload();
         }
         updateResumeQuantityLabel();
         void refreshDownloadPlan(state);

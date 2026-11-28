@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Exportação concluída. As respostas não foram incluídas.",
   "postsOnlyHistory": "Respostas não incluídas",
   "errEndpointFailed": "Não foi possível conectar ao X. Confira se o x.com abre e tente novamente.",
+  "errNetworkRetry": "Conexão com o X interrompida",
   "errorTitle": "Erro",
   "autoExpireState": "Excluir dados salvos automaticamente",
   "autoExpireHelp": "**Exclui os dados de exportação salvos localmente após o número de horas escolhido para liberar espaço.** Apenas exportações concluídas são excluídas; uma exportação pausada que ainda pode ser retomada é mantida até você concluí-la ou descartá-la. As entradas permanecem no histórico, mas seus dados excluídos não podem mais ser baixados pelo XPorter. As publicações dos seus feeds têm seu próprio botão de limpeza e não são afetadas. Arquivos já baixados não são afetados.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "Este formato está disponível apenas para posts e itens salvos.",
   "pdfPartial": "Estas são as linhas coletadas até agora. A exportação original ainda não terminou.",
   "update203Title": "Arquivos para impressão e correções de exportação",
-  "update203Body": "• Corrigidas as janelas de confirmação, o seletor de temas e as notificações que podiam parar de responder. Os detalhes de «Sobre esta conta» e as prévias de fotos no XLSX podem ser ativados novamente.\n• Adicionados arquivos para impressão de publicações e favoritos, com descrições das imagens.\n• Melhoradas a recuperação de exportações e a preservação dos resultados salvos.\n• Melhoradas as exportações por período e o tratamento de erros de download."
+  "update203Body": "• Corrigidas as janelas de confirmação, o seletor de temas e as notificações que podiam parar de responder. Os detalhes de «Sobre esta conta» e as prévias de fotos no XLSX podem ser ativados novamente.\n• Adicionados arquivos para impressão de publicações e favoritos, com descrições das imagens.\n• Melhoradas a recuperação de exportações e a preservação dos resultados salvos.\n• Melhoradas as exportações por período e o tratamento de erros de download.",
+  "update205Title": "Nomes de arquivo confiáveis e correções de exportação",
+  "update205Body": "• Corrigido o problema em que arquivos exportados eram salvos com um nome genérico (como “download.csv”) quando outra extensão do navegador gerencia downloads. Agora o salvamento segue a configuração do navegador “Perguntar onde salvar cada arquivo”.\n• Adicionados selos azuis de verificação às listas de seguidores e seguindo, além das URLs de avatar do autor em posts e favoritos.\n• Corrigidos posts fixados duplicados, paginação travada, esperas de limite de taxa, progresso de downloads em partes e contraste do tema Cobalt."
 }

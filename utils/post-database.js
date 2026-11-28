@@ -77,19 +77,32 @@
         return typeof value === 'string' ? value.slice(0, maxLength) : '';
     }
 
+    // Rows come from the page world. Keep a link only when it points where
+    // X's own posts and avatars live; anything else is stored empty.
+    function cleanUrl(value, maxLength, hosts) {
+        const text = cleanText(value, maxLength);
+        if (!text) return '';
+        try {
+            const url = new URL(text);
+            return url.protocol === 'https:' && hosts.includes(url.hostname) ? text : '';
+        } catch (_) {
+            return '';
+        }
+    }
+
     function normalizePost(post, context, seenAt) {
         const createdAtMs = Date.parse(post.created_at || '');
         const normalized = {
             id: String(post.id),
             text: cleanText(post.text, 25000),
-            tweet_url: cleanText(post.tweet_url, 300),
+            tweet_url: cleanUrl(post.tweet_url, 300, ['x.com', 'twitter.com']),
             language: cleanText(post.language, 16),
             created_at: cleanText(post.created_at, 80),
             created_at_ms: Number.isFinite(createdAtMs) ? createdAtMs : 0,
             author_id: cleanText(post.author_id, 32),
             author_name: cleanText(post.author_name, 200),
             author_username: cleanText(post.author_username, 40),
-            author_profile_image_url: cleanText(post.author_profile_image_url, 500),
+            author_profile_image_url: cleanUrl(post.author_profile_image_url, 500, ['pbs.twimg.com', 'abs.twimg.com']),
             author_followers_count: finiteCount(post.author_followers_count),
             first_author_followers_count: finiteCount(post.author_followers_count),
             author_verified: Boolean(post.author_verified),
@@ -115,17 +128,27 @@
     function mergePost(existing, incoming, context, seenAt) {
         const next = { ...existing, ...incoming };
         for (const field of [
-            'text', 'tweet_url', 'language', 'created_at',
-            'author_id', 'author_name', 'author_username', 'author_profile_image_url', 'media_types', 'media_alt_texts'
+            'text', 'language', 'created_at',
+            'author_id', 'author_name', 'author_username', 'media_types', 'media_alt_texts'
         ]) {
             if (!incoming[field]) next[field] = existing[field] || incoming[field];
+        }
+        // Re-validate inherited URLs so pre-hardening rows cannot carry non-X hosts forward.
+        if (!incoming.tweet_url) {
+            next.tweet_url = cleanUrl(existing.tweet_url, 300, ['x.com', 'twitter.com']);
+        }
+        if (!incoming.author_profile_image_url) {
+            next.author_profile_image_url = cleanUrl(existing.author_profile_image_url, 500, ['pbs.twimg.com', 'abs.twimg.com']);
         }
         if (!incoming.created_at_ms) next.created_at_ms = existing.created_at_ms || 0;
         next.first_seen_at = existing.first_seen_at || seenAt;
         next.last_seen_at = seenAt;
         next.seen_count = (Number(existing.seen_count) || 1) + 1;
         next.last_surface = cleanText(context?.operationName, 80) || existing.last_surface || '';
-        next.author_verified = Boolean(existing.author_verified || incoming.author_verified);
+        next.is_retweet = Boolean(existing.is_retweet || incoming.is_retweet);
+        next.author_verified = (incoming.author_id || incoming.author_username)
+            ? Boolean(incoming.author_verified)
+            : Boolean(existing.author_verified);
 
         for (const metric of METRICS) {
             next[`first_${metric}`] = existing[`first_${metric}`] ?? existing[metric] ?? incoming[metric];

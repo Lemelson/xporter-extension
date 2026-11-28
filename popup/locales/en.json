@@ -143,6 +143,7 @@
   "postsOnlyFallbackComplete": "Export complete. Replies were not included.",
   "postsOnlyHistory": "Replies not included",
   "errEndpointFailed": "Could not connect to X. Check that x.com opens, then try again.",
+  "errNetworkRetry": "Connection to X interrupted",
   "errorTitle": "Error",
   "autoExpireState": "Automatically delete saved export data",
   "autoExpireHelp": "**Deletes locally saved export data after the selected number of hours to free space.** Only finished exports are deleted; a paused export that can still be resumed is kept until you finish or discard it. Entries remain in export history, but their deleted data can no longer be downloaded from XPorter. Posts from your feeds have their own Clear button and are not affected. Files you have already downloaded are not affected.",
@@ -342,5 +343,7 @@
   "errFormatUnsupported": "This format is available only for posts and bookmarks.",
   "pdfPartial": "These are the rows collected so far. The source export is unfinished.",
   "update203Title": "Printable archives and export fixes",
-  "update203Body": "• Fixed confirmation windows, the theme picker and notifications that could stop responding. “About this Account” details and XLSX photo previews can be turned on again.\n• Added printable archives for posts and bookmarks, with image descriptions.\n• Improved recovery and preservation of saved results.\n• Improved date-range exports and download error handling."
+  "update203Body": "• Fixed confirmation windows, the theme picker and notifications that could stop responding. “About this Account” details and XLSX photo previews can be turned on again.\n• Added printable archives for posts and bookmarks, with image descriptions.\n• Improved recovery and preservation of saved results.\n• Improved date-range exports and download error handling.",
+  "update205Title": "Reliable filenames and export fixes",
+  "update205Body": "• Fixed exported files saving under a generic name (such as “download.csv”) when another browser extension manages downloads. Saving now follows Chrome’s “Ask where to save” setting.\n• Added verified blue checkmarks to follower and following exports, plus author profile image URLs for posts and bookmarks.\n• Fixed duplicate pinned posts, stalled pagination, rate-limit waits, multipart download progress and Cobalt theme contrast."
 }

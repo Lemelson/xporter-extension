@@ -39,32 +39,44 @@
 
   function parseUserObject(result) {
     if (!result?.rest_id) return null;
-    const legacy = result.legacy;
-    const core = result.core || {};
-    if (!legacy) return null;
+    const legacy = result.legacy || null;
+    const core = result.core || null;
+    // X's 2026 BlueVerifiedFollowers GraphQL schema omits `legacy` completely
+    // and places user fields on `core`, `profile_bio`, `relationship_counts`,
+    // `tweet_counts`, `avatar`, `location`, `privacy`, and `website`.
+    if (!legacy && !core) return null;
 
-    const name = core.name || legacy.name || '';
-    const screenName = core.screen_name || legacy.screen_name || '';
-    const createdAt = core.created_at || legacy.created_at || '';
-    const rawImageUrl = result.avatar?.image_url || legacy.profile_image_url_https || '';
-    const expandedUrl = legacy.entities?.url?.urls?.[0]?.expanded_url || legacy.url || '';
+    const l = legacy || {};
+    const c = core || {};
+    const bioObj = result.profile_bio || {};
+    const name = c.name || l.name || '';
+    const screenName = c.screen_name || l.screen_name || '';
+    const createdAt = c.created_at || l.created_at || '';
+    const rawImageUrl = result.avatar?.image_url || l.profile_image_url_https || '';
+    const expandedUrl = bioObj.entities?.url?.urls?.[0]?.expanded_url
+      || l.entities?.url?.urls?.[0]?.expanded_url
+      || result.website?.url
+      || l.url
+      || '';
 
     return {
       id: result.rest_id,
       name,
       username: screenName,
-      bio: (legacy.description || '').replace(/\n/g, ' '),
-      location: core.location || legacy.location || '',
+      bio: (bioObj.description ?? l.description ?? '').replace(/\n/g, ' '),
+      // X moved location to `result.location.location` and protected to
+      // `result.privacy.protected`; legacy fields remain the fallback.
+      location: result.location?.location || l.location || '',
       url: expandedUrl,
-      followers_count: legacy.followers_count || 0,
-      following_count: legacy.friends_count || 0,
-      tweet_count: legacy.statuses_count || 0,
-      listed_count: legacy.listed_count || 0,
-      verified: result.is_blue_verified || legacy.verified || false,
-      protected: legacy.protected || false,
+      followers_count: result.relationship_counts?.followers ?? l.followers_count ?? 0,
+      following_count: result.relationship_counts?.following ?? l.friends_count ?? 0,
+      tweet_count: result.tweet_counts?.tweets ?? l.statuses_count ?? 0,
+      listed_count: result.relationship_counts?.listed ?? l.listed_count ?? 0,
+      verified: Boolean(result.is_blue_verified || result.verification?.verified || l.verified),
+      protected: Boolean(result.privacy?.protected ?? l.protected),
       created_at: createdAt,
       profile_image_url: rawImageUrl.replace('_normal', '_400x400'),
-      profile_url: `https://x.com/${screenName}`
+      profile_url: screenName ? `https://x.com/${screenName}` : ''
     };
   }
 
@@ -464,7 +476,9 @@
       reply_count: contentLegacy.reply_count || 0,
       quote_count: contentLegacy.quote_count || 0,
       created_at: legacy.created_at || '',
-      source: extractSource(legacy.source),
+      // The client app belongs to the reposter's action (like created_at), so
+      // read it from the wrapper; GraphQL keeps it beside legacy, not inside.
+      source: extractSource(typeof result.source === 'string' && result.source ? result.source : legacy.source),
       hashtags: (Array.isArray(entities.hashtags) ? entities.hashtags : [])
         .map(tag => tag?.text).filter(Boolean).join(', '),
       urls,
@@ -558,7 +572,7 @@
   }
 
   function extractSource(sourceHtml) {
-    if (!sourceHtml) return '';
+    if (!sourceHtml || typeof sourceHtml !== 'string') return '';
     const match = sourceHtml.match(/>([^<]+)</);
     return match ? match[1] : sourceHtml;
   }

@@ -278,7 +278,7 @@
                 // A closing popup cannot wait for a prior reply before sending
                 // its final edit. The worker serializes settings writes; diff
                 // against the submitted patch and dispatch the last change now.
-                result = closing
+                result = closing === true
                     ? await saveFormSnapshot({ ...currentSettings, ...pendingFormPatch })
                     : await saveSettingsNow();
             } catch (error) {
@@ -290,7 +290,9 @@
             return result;
         }
 
-        const saveSettingsDebounced = debounce(saveSettingsAndReport, 500);
+        // Listeners register this directly; never forward their Event into the
+        // closing flag, or every autosave would skip the save queue.
+        const saveSettingsDebounced = debounce(() => saveSettingsAndReport(), 500);
 
         // Closing the popup must not drop an edit still inside the debounce
         // window. The patch is diffed, so an idle flush sends nothing.
